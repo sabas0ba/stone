@@ -1,0 +1,2 @@
+echo 'V := 1' > out/inc.mk
+echo all V=1

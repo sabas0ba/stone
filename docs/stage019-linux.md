@@ -284,3 +284,62 @@ libc26 の `malloc` は K&R の方式で，`free` がアドレス順のフリー
 | 引数の上限 | 101 語の引数で ncc を起動する (tests/stage019) | kernel30 は通り，kernel29 は通らない |
 
 `-Wl,-T,<台本>` のように `-Wl,` の中に書かれた名前も，stone の根へ写すファイルとして拾う必要があった (ncc19.sh)。
+
+## 10. S3: mk の新しい世代 mk21 (2026-10-28，設計)
+
+### 10.1 測ったこと
+
+rv32-stone の Kbuild が読む Makefile は 231 個・384 KB・11,007 行 (トップの Makefile，scripts/Kbuild.include・Makefile.*，arch/riscv/Makefile，降りる階層の Makefile と Kbuild)。サブ make は 212 回起動される。2 度目からは各階層の `.<名前>.cmd` (計 16 MB) も -include で読む。
+
+| 種類 | 使われ方 (出現の数) |
+|---|---|
+| 関数 | call 244・if 124・filter 52・patsubst 51・addprefix 50・shell 48・wildcard 43・filter-out 40・sort 38・subst 37・foreach 33・strip 20・notdir 19・dir 17・findstring 16・firstword 10・basename 10・error 8・origin 7・eval 7・abspath 6・warning 5・realpath 5・addsuffix 4・words 3・lastword 3 |
+| 指令 | ifeq 110・ifdef 97・ifneq 65・export 59・else 49・include 42・define 10・ifndef 9・-include 9・unexport 3 |
+| 特別な目標 | .PHONY・.DELETE_ON_ERROR・.SECONDARY・.SECONDEXPANSION |
+| 自動変数 | `$@` 235・`$<` 68・`$*` 15・`$(@D)` 14・`$^` 7・`$(@F)` 7・`$?` 2 |
+| 規則の形 | 静的型規則 12・順序だけの依存 (`|`) 1・置換参照 (`$(m:.o=-y)`) 9 |
+| make の変数 | MAKECMDGOALS 26・MAKEFLAGS 14・CURDIR 4・MAKEFILE_LIST 3・MAKE_VERSION 2 |
+
+mk20 (1,743 行) は固定の大きさの表 (規則 256・変数 512・展開 16 KiB) で，`define`・`eval`・`export`・静的型規則・複数の目標・二次展開・読み込んだ Makefile の作り直しを持たない。
+
+### 10.2 決めたこと (2026-10-28)
+
+- mk21 は mk20 を全文複製したうえで作り直す。表は動的に確保し，規則の扱い (複数の目標・静的型規則・順序だけの依存・目標特有と型特有の変数・`.SECONDEXPANSION`) を作り直す。GNU make のソースは参照せず，GNU make の文書が定める振舞いを実装する
+- 環境変数は S3 で OS に入れる (kernel31・libc27)。mk21 は `export` した変数と `MAKEFLAGS` を環境として子へ渡す。7.2 では S5 に置いていた
+- 確かめは ncc と同じく，mk21 をホスト向けにも組み (`MK_HOST`)，ホストの sh で命令を走らせて Kbuild 全体を GNU make と比べる。stone の上では，S4 の sh を待たずに確かめられる範囲 (小さな記述と sh2 で走る命令) で確かめる
+
+### 10.3 mk21 が持つもの
+
+- 読み: 行の継続，注釈，`=`・`:=`・`::=`・`+=`・`?=`，`override`・`export`・`unexport`，`define`/`endef`，`ifeq`/`ifneq`/`ifdef`/`ifndef`/`else` (`else ifeq` の形を含む)，`include`/`-include`/`sinclude`
+- 展開: `$(v)`・`${v}`・`$v`，名前の展開，置換参照，関数 (10.1 の全部と `info`・`word`・`wordlist`・`suffix`・`and`・`value`・`flavor`)。`eval` は展開した文字列を記述として読む
+- 規則: 複数の目標，型規則 (複数の目標の型規則は 1 回で全部を作る)，静的型規則，順序だけの依存，`::`，目標特有と型特有の変数，`.PHONY`・`.DELETE_ON_ERROR`・`.SECONDARY`・`.SECONDEXPANSION`
+- 実行: 命令は行ごとに展開し，行ごとに `$(SHELL) -c` で走らせる (stone では S4 の sh。今は sh2 に一時ファイルで渡す)。`@`・`-`・`+` の頭。`$(MAKE)` を含む行は `-n` でも走らせる。古さは時刻で判定する
+- 再帰: `$(MAKE)` は自身。命令行の変数の代入と選択肢は `MAKEFLAGS` で子へ渡す。`MAKELEVEL`・`CURDIR`・`MAKECMDGOALS`・`MAKEFILE_LIST`。`MAKE_VERSION` は比べる相手の GNU make と同じ 4.4.1 と答える
+- 読み込んだ Makefile に規則があれば作り直し，作り直したら最初から読み直す (Kbuild の `include/config/auto.conf`)
+- 選択肢: `-f`・`-C`・`-n`・`-s`・`-k`・`-r`・`-R`・`-B`・`-j` (受けて逐次に走らせる)・`--no-print-directory`・`V=` などの変数
+
+### 10.4 確かめたこと (mk21，2026-10-31)
+
+| 何を | どう | 結果 |
+|---|---|---|
+| Kbuild の初回 | `tools/kb18.sh run` を `KB18_MAKE` (ホスト版の mk21) と `KB18_NCC` で回し，GNU make で回した基準と `tools/kb18.sh cmp` で比べる | 設定から `vmlinux`・`Image` まで通り，1,260 個がすべて一致 |
+| Kbuild の 2 度目 | 同じ objtree でもう 1 度回し，走った命令の列を GNU make のものと比べる | 行ごとに一致 (どちらも 2 つの命令だけを走らせる) |
+| 小さな記述 | tests/stage019/mk の 4 つ (変数と関数，規則の形，古さ，`-n` での記述の作り直し) を GNU make で走らせた出力を期待とし，stone の上の mk21 (cc15as で組んだもの) の出力と比べる | すべて一致 |
+
+Kbuild で見つかり直したこと (どれも GNU make 4.4.1 で振舞いを確かめてから合わせた):
+
+- `MAKEFLAGS`: 記述が `MAKEFLAGS += --include-dir=...` で後ろに足した選択肢は ` -- ` の後でも選択肢として読む。`-I` は長い選択肢の前に，命令行の変数は逆順に並べる。`MAKEOVERRIDES` を立てる
+- `define` の本体の `\` と改行は空白 1 つにまとめる (命令として使う時も同じ)。ファイルの終わりの `\` は除く
+- 命令を持つ規則の依存を先頭に置く (`$<` はその最初の依存)
+- 名前の頭の `./` は，目標と依存の名前，型規則の目標と依存の型のどちらからも除く
+- 環境から来た変数は，記述が書き換えても子へ輸出する。`$(shell)` の環境を組む時に，展開の途中の変数へ戻る輸出の変数はその環境から外す
+- `patsubst` の 2 つ目以降の引数の空白はそのまま使う
+- `$(MAKE)` は `-C` で移る前の場所で解く。`/` を含まない `SHELL` は PATH から探す
+
+レビューで見つかり直したこと (同じく GNU make 4.4.1 で確かめた。tests/stage019/mk の rules.mk と dryrun.mk に加えた):
+
+- 重なった通常の依存は残す。`$+` は重なりごと並べ，`$^` と `$?` は重なりを除く。`$|` は重なりと通常の依存にもある名前を除く
+- `::` の規則は規則ごとに依存と命令を持ち，それぞれの古さで走らせる。依存の無い `::` の規則は常に走らせる
+- `-n` でも読み込む記述は作り直して読み直す (命令行の目標に挙げたものは除く)。`-n` で命令を出しただけの目標にも `is up to date` と言わない
+
+stone の上では，sh2 が `>` で結んだ出力を mk21 の子 (sh2) が継ぐと書いた内容が残らない。試験は出力を端末に出して console から切り出す。
