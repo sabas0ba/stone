@@ -28,6 +28,8 @@
 #      2 度目に走る命令の列も行ごとに一致すること
 #  11. 小さな記述 (tests/stage019/mk) を stone の上の mk21 で走らせた出力が，
 #      GNU make で作った期待と一致すること
+#  12. mk21 が輸出した変数が，kernel31 と libc27 により sh2 を経て子の mk21 の
+#      環境に届くこと
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -220,12 +222,13 @@ section "mk21: 小さな記述を stone の上で走らせる (docs/stage019-lin
 
 # 期待はホストの GNU make 4.4.1 で作り，ホスト版の mk21 とも一致を確かめた
 sh tools/mk21.sh stone "$out/mk" > "$out/mk.log" 2>&1
-for n in vars rules uptodate dryrun; do
+for n in vars rules uptodate dryrun env; do
     case "$n" in
     vars) what="変数・関数・条件・define と eval・define の命令の分割" ;;
     rules) what="型規則・静的型規則・順序だけの依存・目標特有と型特有の変数・VPATH・複数の目標の型規則・二次展開・重なった依存・:: の規則" ;;
     uptodate) what="依存の順に作る" ;;
     dryrun) what="-n でも読み込む記述を作り直す" ;;
+    env) what="輸出した変数が sh2 を経て子の mk21 の環境に届く (kernel31・libc27)" ;;
     esac
     cmp -s "tests/stage019/mk/$n.expect" "$out/mk/$n.out"
     report $? "stone: $n.mk ($what) が GNU make と同じ出力を出す"
