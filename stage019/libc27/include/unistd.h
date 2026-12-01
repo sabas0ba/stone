@@ -51,6 +51,12 @@ int spawn(char *path, char **argv, char *in, char *out);
  * err が NULL なら親と同じ先を継ぐ (= 端末) */
 int spawn2(char *path, char **argv, char *in, char *out, char *err);
 
+/* spawn2 に子の環境 envp ("名前=値" の NULL 終端の表) を足したもの
+ * (第 27 世代。kernel31 の spawn3)。envp が NULL なら environ を渡す。
+ * spawn と spawn2 も environ を渡す */
+int spawne(char *path, char **argv, char *in, char *out, char *err,
+           char **envp);
+
 /* 走行の番号 (第 20 世代)。
  *
  * **我々に番号は無い。** カーネルに getpid の syscall が無く，走行は
@@ -89,7 +95,10 @@ int access(char *path, int mode);
  * (posix/morecore.c)。MMU の頁ではない —— このカーネルは MMU を使わない */
 int getpagesize(void);
 
-/* 環境変数の並び。カーネルは環境を渡さないので，常に空 (NULL だけ) である */
-extern char **environ;
+/* 環境変数の並び (第 27 世代)。kernel31 が子に渡した環境を，最初に
+ * 使われた時に取り込む。そのため変数ではなく関数を通して読む形にしてある。
+ * `extern char **environ;` と自分で宣言してはいけない (posix/env.c) */
+char ***__environp(void);
+#define environ (*__environp())
 
 #endif

@@ -52,13 +52,8 @@ struct tm *localtime(time_t *t)
     return &tm0;
 }
 
-/* ---- 環境 (単一プロセス・ルート直下しか無い) ---- */
-
-char *getenv(char *name)
-{
-    (void)name;
-    return NULL;                /* tcc は無ければ既定の経路を使う */
-}
+/* getenv は第 27 世代で posix/env.c へ移した。第 26 世代までは常に
+ * NULL を返していた (カーネルが環境を渡さなかった) */
 
 /* getcwd は第 16 世代で posix/sys.c へ移した。
  *

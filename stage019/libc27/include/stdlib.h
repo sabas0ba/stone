@@ -64,4 +64,13 @@ double atof(char *s);
 /* GNU の拡張。realpath(path, NULL) と同じ */
 char *canonicalize_file_name(char *path);
 
+/* ---- 第 27 世代 (docs/stage019-linux.md 10.5) ---- */
+
+/* 環境変数 (posix/env.c)。setenv は値を写した "名前=値" を新しく確保し，
+ * putenv は渡された文字列そのものを表に入れる */
+char *getenv(char *name);
+int setenv(char *name, char *value, int overwrite);
+int unsetenv(char *name);
+int putenv(char *s);
+
 #endif

@@ -60,8 +60,7 @@ int getpagesize(void) {
   return 4096;
 }
 
-static char *env_empty[1] = { 0 };
-char **environ = env_empty;
+/* environ は第 27 世代で posix/env.c へ移した */
 
 int fileno(FILE *f) {
   return f->fd;

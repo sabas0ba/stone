@@ -1,4 +1,29 @@
-/* kernel30.c --- 簡易 OS のカーネル (Stage 19 の世代)
+/* kernel31.c --- 簡易 OS のカーネル (Stage 19 の世代)
+ *
+ * kernel30 の写しに **環境変数** を入れたものである
+ * (docs/stage019-linux.md 10.5)。
+ *
+ * ---- 何を足したか ----
+ *
+ * 子のスタックを Linux と同じ [argc][argv...][0][envp...][0] にした。
+ * 前置部は argc と argv しか読まないので，既存のプログラムはそのまま動く。
+ *
+ *   spawn3  (504)  spawn2 の記録 {path, argv, in, out, err} に envp を
+ *                  足した 6 語を受ける。envp が 0 なら引き継ぐ
+ *   getenvp (505)  走っているプロセスが受け取った envp の番地を返す
+ *                  (libc27 の environ の初期値)
+ *
+ * spawn (500) と spawn2 (501) の子は，呼んだプロセスが受け取った環境を
+ * そのまま受け取る (Unix で environ を変えずに exec した時と同じ)。
+ * libc26 で組んだ sh2 も，mk21 から受けた環境を自分の子へ渡す。
+ *
+ * 環境の文字列は引数と同じ器 (NARGS バイト，NARGV 語) に写す。引数と
+ * 環境の語数の和が NARGV を，文字列の全長が NARGS を超えたら E2BIG で
+ * 落とす。最初のプロセス (boot) の環境は空である。
+ *
+ * 以下は kernel30 の説明である。
+ *
+ * ---- kernel30 ----
  *
  * kernel29 の写しに **spawn の引数の上限の拡大** を入れたものである
  * (docs/stage019-linux.md 9 章)。syscall も配置も変えていない。
@@ -442,6 +467,10 @@ int urun(void);
  * 形を返す。79 の約束は変えていない (ファイル頭の註) */
 #define SYS_STATAT2   502
 #define SYS_FSTAT2    503
+/* kernel31 で足した。spawn3 は spawn2 の記録に envp を 1 語足した 6 語を
+ * 受ける。getenvp は走っているプロセスが受け取った envp の番地を返す */
+#define SYS_SPAWN3    504
+#define SYS_GETENVP   505
 /* 第 27 世代で足した。Linux と同じ番号・同じ形 (struct tms の 4 語を
  * 書き，起動からの tick を返す) */
 #define SYS_TIMES     153
@@ -523,6 +552,13 @@ unsigned tbooth;
 char kargs[NARGS];              /* 引数文字列の連結 (NUL 区切り) */
 int kargo[NARGV];               /* kargs 内の各引数の開始位置 */
 int kargc;
+/* 環境の写し (kernel31)。文字列は引数の後ろに続けて kargs に置き，
+ * 開始位置は kargo[kargc] から kenvc 個を使う。引数と環境の語数の和が
+ * NARGV を超えたら E2BIG にする */
+int kenvc;
+
+/* 初期スタックの先頭 (argc の位置)。setupstack が置く場所は固定である */
+#define SP0     (USP - NARGS - (16 + NARGV * 4))
 
 /* 絶対アドレスの 32 bit 読み書き。アドレスは 0x8000_0000 以上なので
  * unsigned で扱う (int だと負数になり比較を誤る) */
@@ -1360,22 +1396,28 @@ unsigned loadelf(int i) {
   return ld4(src + 24);                 /* e_entry */
 }
 
-/* kargs / kargo / kargc の引数列を積んだユーザスタックを作り，その先頭
- * (argc の位置) を返す。配置は [argc][argv...][0][0] で，文字列の実体は
- * USP - NARGS から置く。前置部が sp から読む (docs/stage012-os.md 5.5) */
+/* kargs / kargo / kargc の引数列と kenvc 個の環境を積んだユーザスタックを
+ * 作り，その先頭 (argc の位置) を返す。配置は Linux と同じ
+ * [argc][argv...][0][envp...][0] で，文字列の実体は USP - NARGS から置く。
+ * 前置部は argc と argv だけを sp から読む (docs/stage012-os.md 5.5)。
+ * envp は libc27 が getenvp (505) で番地を訊いて読む */
 unsigned setupstack(void) {
   unsigned w;
   unsigned sp;
   int i;
   int j;
+  int k;
   w = USP - NARGS;
-  /* 文字列 NARGS + argc 1 語 + argv NARGV 語 + 番兵 2 語。
+  /* 文字列 NARGS + argc 1 語 + argv と envp で NARGV 語 + 番兵 2 語。
    * 端数は切り上げて 16 の倍数にしてある */
-  sp = USP - NARGS - (16 + NARGV * 4);
+  sp = SP0;
   st4(sp, (unsigned)kargc);
-  for (i = 0; i < kargc; i++) {
+  for (k = 0; k < kargc + kenvc; k++) {
+    /* argv の番兵の 1 語を飛ばして envp を置く */
+    i = k;
+    if (k >= kargc) i = k + 1;
     st4(sp + 4 + i * 4, w);
-    j = kargo[i];
+    j = kargo[k];
     while (kargs[j]) {
       *(char *)w = kargs[j];
       w = w + 1;
@@ -1385,9 +1427,16 @@ unsigned setupstack(void) {
     w = w + 1;
   }
   st4(sp + 4 + kargc * 4, 0);
-  st4(sp + 8 + kargc * 4, 0);
+  st4(sp + 8 + (kargc + kenvc) * 4, 0);
   return sp;
 }
+
+/* 走っているプロセスの envp の番地 (505)。初期スタックの形は setupstack が
+ * 決めているので，argc から求まる */
+unsigned sys_getenvp(void) {
+  return SP0 + 8 + ld4(SP0) * 4;
+}
+
 
 /* ---- spawn (docs/stage013-tools.md 3.2) ---- */
 
@@ -1401,12 +1450,34 @@ int cpystr(char *d, unsigned s, int cap) {
   return -1;
 }
 
+/* 環境を kargs の n バイト目から写す。envp は利用者の空間の番地の表。
+ * 0 なら呼んだプロセス自身が受け取った環境を引き継ぐ (spawn 500 / 501 は
+ * 常にこれ)。kenvc を立て，次の位置を返す。溢れたら -E2BIG */
+int copyenv(unsigned envp, int n) {
+  unsigned p;
+  int i;
+  if (envp == 0) envp = sys_getenvp();
+  kenvc = 0;
+  for (;;) {
+    p = ld4(envp + kenvc * 4);
+    if (p == 0) break;
+    if (kargc + kenvc >= NARGV) return 0 - E2BIG;
+    kargo[kargc + kenvc] = n;
+    i = cpystr(kargs + n, p, NARGS - 1 - n);
+    if (i < 0) return 0 - E2BIG;
+    n = n + i + 1;
+    kenvc = kenvc + 1;
+  }
+  return n;
+}
+
 /* 親のイメージを退避して子を配置する。返り値は 0 か -errno。
  * 退避レコードの配置 (バイト): +0 tf 33 語, +132 fdent 16 語,
  * +196 fdpos 16 語, +260 つなぎ替え 4 語, +276 ubrk/sp/imgsz/stksz の 4 語,
  * +292 cwd 1 語 (第 2 部), +296 fd2ent, +300 fd2pos (第 4 部の 2),
  * +304 からイメージ [UBASE, ubrk) とフレームスタック [sp, USP) の複写 */
-/* 記録が 5 語 (err つき) かどうかを保持する。spawn2 (501) だけが立てる */
+/* 記録の語数を表す。0 は spawn (500) の 4 語，1 は spawn2 (501) の
+ * 5 語 (err つき)，2 は spawn3 (504) の 6 語 (err と envp つき) である */
 static int spawnerr;
 
 int sys_spawn(unsigned sa) {
@@ -1456,6 +1527,7 @@ int sys_spawn(unsigned sa) {
     for (i = 0; path[i]; i++) kargs[i] = path[i];
     kargs[i] = 0;
     kargc = 1;
+    n = i + 1;
   } else {
     for (;;) {
       p = ld4(argvp + kargc * 4);
@@ -1471,6 +1543,14 @@ int sys_spawn(unsigned sa) {
     }
     if (kargc == 0) return 0 - EINVAL;
   }
+
+  /* 環境を写す (kernel31)。spawn3 (504) は 6 語目の envp を使い，0 なら
+   * 500 / 501 と同じく呼んだプロセスが受け取った環境を引き継ぐ。
+   * 500 / 501 の記録は 6 語目を持たないので**読んではいけない** */
+  p = 0;
+  if (spawnerr == 2) p = ld4(sa + 20);
+  n = copyenv(p, n);
+  if (n < 0) return n;
 
   /* つなぎ替えの解決。0 なら親の結び先と位置を引き継ぐ */
   ie = fd0ent;
@@ -1534,8 +1614,9 @@ int sys_spawn(unsigned sa) {
   fd0pos = ipos;
   fd1ent = oe;
   fd1pos = opos;
-  /* 標準エラー。spawn2 (501) のときだけ 5 語目を見る。spawn (500) は
-   * 記録が 4 語なので**読んではいけない** (後ろは別のものである) */
+  /* 標準エラー。spawn2 (501) と spawn3 (504) のときだけ 5 語目を見る。
+   * spawn (500) は記録が 4 語なので**読んではいけない** (後ろは別のもので
+   * ある) */
   fd2ent = -1;
   fd2pos = 0;
   if (spawnerr) {
@@ -1636,6 +1717,8 @@ int ktrap(void) {
   else if (n == SYS_BRK) r = (int)sys_brk(tf[9]);
   else if (n == SYS_SPAWN) { spawnerr = 0; r = sys_spawn(tf[9]); }
   else if (n == SYS_SPAWN2) { spawnerr = 1; r = sys_spawn(tf[9]); spawnerr = 0; }
+  else if (n == SYS_SPAWN3) { spawnerr = 2; r = sys_spawn(tf[9]); spawnerr = 0; }
+  else if (n == SYS_GETENVP) r = (int)sys_getenvp();
   else if (n == SYS_GETDENTS) r = sys_getdents64((int)tf[9], tf[10], (int)tf[11]);
   else if (n == SYS_MKDIRAT) r = sys_mkdirat((int)tf[9], tf[10], (int)tf[11]);
   else if (n == SYS_UNLINKAT) r = sys_unlinkat((int)tf[9], tf[10], (int)tf[11]);
@@ -1717,6 +1800,7 @@ int main(void) {
   name[n] = 0;
 
   kargc = 0;
+  kenvc = 0;                            /* 最初のプロセスの環境は空 */
   used = 0;
   i = 0;
   while (kargc < NARGV) {

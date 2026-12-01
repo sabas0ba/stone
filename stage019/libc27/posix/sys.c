@@ -121,13 +121,8 @@ void *sbrk(int n) {
 /* path を起動して終わりを待ち，子の終了コードを返す。引数はまとめて
  * 1 つの表 {path, argv, in, out} で渡す (docs/stage013-tools.md 3.2) */
 int spawn(char *path, char **argv, char *in, char *out) {
-  char *sa[4];
-
-  sa[0] = path;
-  sa[1] = (char *)argv;
-  sa[2] = in;
-  sa[3] = out;
-  return wrap(sys_ecall(SYS_SPAWN, (int)sa, 0, 0));
+  /* 第 27 世代から environ を渡す (posix/env.c の spawne) */
+  return spawne(path, argv, in, out, 0, environ);
 }
 
 /* spawn に標準エラーの行き先を足したもの (第 18 世代)。
@@ -210,14 +205,7 @@ int getpid(void) {
 }
 
 int spawn2(char *path, char **argv, char *in, char *out, char *err) {
-  char *sa[5];
-
-  sa[0] = path;
-  sa[1] = (char *)argv;
-  sa[2] = in;
-  sa[3] = out;
-  sa[4] = err;
-  return wrap(sys_ecall(SYS_SPAWN2, (int)sa, 0, 0));
+  return spawne(path, argv, in, out, err, environ);
 }
 
 long lseek(int fd, long off, int whence)
