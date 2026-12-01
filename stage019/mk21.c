@@ -1632,6 +1632,10 @@ struct file {
     int exists;
     int ran;                    /* この走りで命令を走らせた */
     mtime_t mtime;
+    /* :: の規則。目標の表に入る f は規則ごとの器 (dcrules) を並べるだけで，
+     * 依存と命令はそれぞれの器が持つ。器は dcsub が立ち，表には入らない */
+    struct file *dcrules, **dctail, *dcnext;
+    int dcsub;
 };
 
 struct prule {
@@ -1683,13 +1687,16 @@ static struct file *file_enter(const char *name)
     return f;
 }
 
+/* 依存を足す。通常の依存は重なっても全部残す ($+ が重なりごと並べる。
+ * $^ と $? は使う時に重なりを除く)。順序だけの依存は既にある名前なら足さない */
 static void add_dep(struct file *f, const char *name, int oo)
 {
     struct dep *d;
     name = norm_name(name);
-    for (d = f->deps; d; d = d->next)
-        if (d->oo == oo && strcmp(d->name, name) == 0)
-            return;
+    if (oo)
+        for (d = f->deps; d; d = d->next)
+            if (d->oo && strcmp(d->name, name) == 0)
+                return;
     d = xmalloc(sizeof *d);
     memset(d, 0, sizeof *d);
     d->name = xstrdup(name);
@@ -2181,7 +2188,6 @@ static void do_rule(struct pstate *ps, const char *line, size_t colon)
         dc = 1;
         r++;
     }
-    (void)dc;
     rest = xstrdup(r);
     /* 目標特有の変数か */
     kind = find_op(rest, &pos, &op, &vend);
@@ -2344,6 +2350,21 @@ static void do_rule(struct pstate *ps, const char *line, size_t colon)
                 }
                 f = file_enter(t);
                 f->is_target = 1;
+                if (dc) {
+                    /* :: の規則ごとに器を作り，依存と命令はそちらに付ける */
+                    struct file *sub = xmalloc(sizeof *sub);
+                    memset(sub, 0, sizeof *sub);
+                    sub->name = f->name;
+                    sub->dtail = &sub->deps;
+                    sub->tvtail = &sub->tvars;
+                    sub->is_target = 1;
+                    sub->dcsub = 1;
+                    if (!f->dctail)
+                        f->dctail = &f->dcrules;
+                    *f->dctail = sub;
+                    f->dctail = &sub->dcnext;
+                    f = sub;
+                }
                 ps->rmark[ps->nrt] = f->dtail;
                 if (second_expansion && strchr(dexp, '$'))
                     words_add(&f->deps2, dexp, strlen(dexp));
@@ -3349,6 +3370,13 @@ static int run_recipe(struct file *f, struct cmds *c, const char *stem)
         for (d = f->deps; d; d = d->next) {
             const char *p = dep_path(d);
             if (d->oo) {
+                /* 通常の依存にもある名前は $| に入れない */
+                struct dep *e;
+                for (e = f->deps; e; e = e->next)
+                    if (!e->oo && strcmp(e->name, d->name) == 0)
+                        break;
+                if (e)
+                    continue;
                 if (oo.n)
                     sb_addc(&oo, ' ');
                 sb_adds(&oo, p);
@@ -3431,9 +3459,10 @@ static int run_recipe(struct file *f, struct cmds *c, const char *stem)
                 fflush(stdout);
             }
         }
+        /* -n で出すだけの行も「命令がある」に数える (up to date と言わない) */
+        any_ran = 1;
         if (opt_n && !frc && !rec)
             continue;
-        any_ran = 1;
         status = run_cmd(cmd, -1);
         if (status != 0) {
             fflush(stdout);
@@ -3487,7 +3516,32 @@ static int update(struct file *f, struct vset *pctx)
     stat_file(f);
     if (f->phony)
         f->exists = 0;
-    tctx = target_ctx(f, pctx);
+    if (f->dcsub)
+        tctx = vs_new(pctx);    /* 目標特有の変数は目標の表の側で当てた */
+    else
+        tctx = target_ctx(f, pctx);
+
+    /* :: の規則は 1 つずつ別に古さを見て走らせる */
+    if (f->dcrules) {
+        struct file *sub;
+        for (sub = f->dcrules; sub; sub = sub->dcnext) {
+            int r = update(sub, tctx);
+            if (sub->ran)
+                f->ran = 1;
+            if (r) {
+                rc = 1;
+                if (!opt_k)
+                    break;
+            }
+        }
+        stat_file(f);
+        if (f->phony)
+            f->exists = 0;
+        vs_free(tctx);
+        f->state = ST_DONE;
+        f->status = rc;
+        return rc;
+    }
 
     /* 二次展開する依存 */
     if (f->deps2.n) {
@@ -3567,6 +3621,9 @@ static int update(struct file *f, struct vset *pctx)
     }
 
     remake = opt_B || !f->exists || f->phony;
+    /* 依存の無い :: の規則は常に走らせる */
+    if (f->dcsub && !f->deps)
+        remake = 1;
     for (d = f->deps; d && !remake; d = d->next) {
         if (d->oo)
             continue;
@@ -3866,6 +3923,22 @@ static void usage(void)
     exit(2);
 }
 
+/* name が命令行の目標 (MAKECMDGOALS) にあるか */
+static int is_goal(const char *name)
+{
+    struct var *v = vs_get(&globals, "MAKECMDGOALS");
+    const char *p;
+    size_t n, len = strlen(name);
+    const char *w;
+    if (!v)
+        return 0;
+    p = v->value;
+    while ((w = next_word(&p, &n)) != 0)
+        if (n == len && strncmp(w, name, n) == 0)
+            return 1;
+    return 0;
+}
+
 /* 読み込んだ記述を作り直す。作り直したものがあれば 1 */
 static int remake_makefiles(void)
 {
@@ -3895,9 +3968,17 @@ static int remake_makefiles(void)
             continue;
         before = file_mtime(mf->name, &existed);
         {
-            int saved_n = opt_n;
-            int r = update(f, &globals);
+            /* -n でも読み込む記述は作り直す (古い記述で先を読まないように)。
+             * ただし命令行の目標に挙げたものは -n に従う */
+            int saved_n = opt_n, goal = is_goal(mf->name);
+            int r;
+            if (!goal)
+                opt_n = 0;
+            r = update(f, &globals);
             opt_n = saved_n;
+            /* -n で命令を出しただけの記述は，無くても読めなかったとしない */
+            if (goal && opt_n && f->ran)
+                mf->optional = 1;
             if (r == 1) {
                 if (!mf->optional)
                     exit(2);

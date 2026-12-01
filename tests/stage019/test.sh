@@ -220,11 +220,12 @@ section "mk21: 小さな記述を stone の上で走らせる (docs/stage019-lin
 
 # 期待はホストの GNU make 4.4.1 で作り，ホスト版の mk21 とも一致を確かめた
 sh tools/mk21.sh stone "$out/mk" > "$out/mk.log" 2>&1
-for n in vars rules uptodate; do
+for n in vars rules uptodate dryrun; do
     case "$n" in
     vars) what="変数・関数・条件・define と eval・define の命令の分割" ;;
-    rules) what="型規則・静的型規則・順序だけの依存・目標特有と型特有の変数・VPATH・複数の目標の型規則・二次展開" ;;
+    rules) what="型規則・静的型規則・順序だけの依存・目標特有と型特有の変数・VPATH・複数の目標の型規則・二次展開・重なった依存・:: の規則" ;;
     uptodate) what="依存の順に作る" ;;
+    dryrun) what="-n でも読み込む記述を作り直す" ;;
     esac
     cmp -s "tests/stage019/mk/$n.expect" "$out/mk/$n.out"
     report $? "stone: $n.mk ($what) が GNU make と同じ出力を出す"

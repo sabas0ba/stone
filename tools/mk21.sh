@@ -45,10 +45,12 @@ stone() {
         echo "/mk21 -s -f uptodate.mk"
         echo 'echo "== uptodate2"'
         echo "/mk21 -f uptodate.mk"
+        echo 'echo "== dryrun"'
+        echo "/mk21 -n -f dryrun.mk"
         echo 'echo "== end"'
     } > "$work/root/go.sh"
     OS18_KERNEL=kernel30.bin sh tools/os18.sh run "$work/root" "$work/out"
-    for n in vars rules uptodate uptodate2; do
+    for n in vars rules uptodate uptodate2 dryrun; do
         sed -n "/^== $n\$/,/^== /p" "$work/out.console" | sed '1d;$d' > "$work/$n.out"
     done
 }
