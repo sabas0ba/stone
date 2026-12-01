@@ -2990,8 +2990,17 @@ static char *shell_output(const char *cmd, int *status)
 #else
 /* stone: sh2 は -c を持たないので命令を一時ファイルに書いて渡す。環境は
  * spawne で渡す */
-#define MK_TMP "_mk.sh"
-#define MK_OUT "_mk.out"
+/* 一時ファイルの名前には MAKELEVEL を入れる。子の mk21 が同じ場所で
+ * 同じ名前を切り詰めると，親の sh2 が読んでいる途中の命令が消える */
+static char mk_tmp[32], mk_out[32];
+#define MK_TMP tmp_name(mk_tmp, "sh")
+#define MK_OUT tmp_name(mk_out, "out")
+
+static char *tmp_name(char *buf, const char *ext)
+{
+    sprintf(buf, "_mk%d.%s", makelevel, ext);
+    return buf;
+}
 
 static int write_tmp(const char *cmd)
 {
