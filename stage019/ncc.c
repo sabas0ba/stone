@@ -26,7 +26,7 @@
  * に消す。出力が /dev/ の下にある時 (Kconfig の試しの -o /dev/null) と
  * 出力の無い時は，作業の場所に ncc-tmp-<番号> の名前で置く。
  *
- * C89 で書く。cc15as と libc26 で stone の OS 向けに組む (libc26 の spawn で
+ * C89 で書く。cc15as と libc27 で stone の OS 向けに組む (libc27 の spawn で
  * 子を起動する)。NCC_HOST を定義するとホストの POSIX (fork・execv・waitpid)
  * で組む。
  */
@@ -41,8 +41,6 @@
 #include <unistd.h>
 #else
 #include <unistd.h>
-/* libc26 は getenv を持つ (常に 0 を返す) が stdlib.h に宣言が無い */
-char *getenv(char *name);
 #endif
 
 #ifndef NCC_LIB
