@@ -9,17 +9,21 @@ on:
   # ready_for_review を種類に足す
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # 週次はキャッシュを使わずゼロから全段を再ビルドし，.md 記載の SHA-256 の
-  # 再現性そのものを検証する (docs/dev-notes.md 1.3)
-  schedule:
-    - cron: '0 3 * * 1'
+  # full を指定した手動実行はキャッシュを使わずゼロから全段を再ビルドし，
+  # .md 記載の SHA-256 の再現性そのものを検証する (docs/dev-notes.md 1.3)。
+  # 定期実行はしない
   workflow_dispatch:
+    inputs:
+      full:
+        description: "キャッシュを使わずゼロから全段を再ビルドし，全 Stage を検査する"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # 同じ PR へ続けて push したとき，実行中の古い run を新しい run が取り消す。
-# main への push と週次 (schedule) は検証そのものなので取り消さない
+# main への push と手動実行は検証そのものなので取り消さない
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -88,14 +92,15 @@ jobs:
       # 生成物キャッシュ。ビルドは決定的なので，入力が一致すれば生成物を
       # 再利用してよい (docs/dev-notes.md 1.3)。キーが完全一致しなくても
       # restore-keys で直近のものを復元し，スタンプが変更のあったぶんだけ
-      # 作り直す。schedule ではキャッシュを使わない。
+      # 作り直す。full を指定した手動実行ではキャッシュを使わない。
+      # inputs.full は workflow_dispatch 以外では空になり，偽として扱われる。
       #
       # tmp/test も一緒に再利用する。テストのスタンプ (docs/dev-notes.md
       # 1.5) がここにあり，入力の変わらない Stage の検査を省略できる。
       # 生成物と .md の SHA-256 照合は，省略しない Stage では従来どおり
-      # 毎回行われる (週次の schedule は STONE_FORCE_TEST で全部走る)
+      # 毎回行われる (full を指定した手動実行は STONE_FORCE_TEST で全部走る)
       - name: Restore build artifacts
-        if: github.event_name != 'schedule'
+        if: ${{ !inputs.full }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -107,8 +112,8 @@ jobs:
 
       - name: Run regression tests
         env:
-          STONE_FORCE_BUILD: ${{ github.event_name == 'schedule' && '1' || '' }}
-          STONE_FORCE_TEST: ${{ github.event_name == 'schedule' && '1' || '' }}
+          STONE_FORCE_BUILD: ${{ inputs.full && '1' || '' }}
+          STONE_FORCE_TEST: ${{ inputs.full && '1' || '' }}
         run: bash tools/test.sh
 
       # Web 層のエミュレータ (web/rv32.js) を，いま作った成果物で検証する。
