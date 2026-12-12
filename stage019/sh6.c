@@ -994,9 +994,16 @@ static void eputs(char *s, int q) {
 }
 
 /* 一時ファイルの名前を作る */
+/* 一時ファイルの名前。stone では sh5 までと同じく根に置く。
+ * ホストでは根に書けるとは限らないので /tmp に置き，入れ子の sh6 と
+ * 名前が重ならないようにプロセス番号を入れる */
 static void tmpname(char *out) {
   tmpseq = tmpseq + 1;
+#ifdef SH_HOST
+  sprintf(out, "/tmp/sh6.%d.%d", (int)getpid(), tmpseq);
+#else
   sprintf(out, "/tmp.sh2.%d", tmpseq);
+#endif
 }
 
 /* 中身をすべて読んで返す (末尾の改行は落とす) */
