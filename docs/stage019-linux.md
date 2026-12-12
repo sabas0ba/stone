@@ -187,7 +187,7 @@ Stage 18 で，ホストから駆動した Kbuild が我々の道具 (ncc1・nas
 | S2 | ドライバ ncc (C で書く。stage018-ncc.md 3 章) | stone の上で，Kbuild が出す gcc の命令行のまま単位を組める |
 | S3 | mk の新しい世代 | stone の上で Kbuild の Makefile を読んで，回すべき命令を回す |
 | S4 | sh の新しい世代と小道具，bc | Kbuild のレシピと scripts/*.sh が走る |
-| S5 | kconf1・Linux の補助プログラムを stone の cc で組む。OS と libc に環境変数・`popen`・`rename` など足りないもの | 設定の目標と `vmlinux` の目標が stone の中で通る |
+| S5 | kconf1・Linux の補助プログラムを stone の cc で組む。OS と libc に `popen`・`rename` など足りないもの (環境変数は S3 へ移した。10.2) | 設定の目標と `vmlinux` の目標が stone の中で通る |
 | S6 | 全体を stone の OS の中で回す | 1 章の完了条件 1・2 |
 
 mk・sh・sed などの道具は，これまでの世代と同じく，今の世代 (mk20・sh5・sed3 など) を全文複製した新しい世代に足していく (2026-10-22 決定)。
@@ -260,9 +260,9 @@ libc26 の `malloc` は K&R の方式で，`free` がアドレス順のフリー
 | `--version`・`-dumpversion`・`-print-file-name=…`・`-v` | GCC 4.6.4 として答える (kb18cc.sh と同じ文字列) |
 
 - 前処理の選択肢: `-Wp,-MMD,<f>` は `-MMD <f>` にする。依存を求められた時だけ `-MT <出力>` を足す (`-o` が無ければ GCC と同じく入力の名前から `.o` を作る)。処理系の前定義は `-include` で必ず渡す。`-mcmodel=medany` は npp1 (`__riscv_cmodel_*`) と ncc1 に伝える。知らない `-W*`・`-f*`・`-m*` などは読み捨てる
-- 置き場: 道具・前定義・処理系の include の階層は，環境変数 `NCC_BIN`・`NCC_PREDEF`・`NCC_INCLUDE`，無ければ `/lib/ncc` の下を使う。stone の OS は今は環境変数を渡さない (libc26 の `getenv` は常に 0) ので，stone では `/lib/ncc` に置く
+- 置き場: 道具・前定義・処理系の include の階層は，環境変数 `NCC_BIN`・`NCC_PREDEF`・`NCC_INCLUDE`，無ければ `/lib/ncc` の下を使う。S2 の時点の stone の OS は環境変数を渡さなかった (libc26 の `getenv` は常に 0) ので，stone では `/lib/ncc` に置く。S3 で ncc は libc27 とリンクし，stone でも環境変数で置き場を変えられる (10.5)
 - 中間ファイル: 出力の名前に `.ncc.i` / `.ncc.s` を足した所に置き，終わりに消す。出力が `/dev/` の下 (Kconfig の試しの `-o /dev/null`) か無い時は，作業の場所に `ncc-tmp-<番号>` で置く。ホストでは番号はプロセスの番号で，並べて走る試しでも取り合わない。stone の走行は逐次で `getpid` は常に 1 を返すが，取り合う相手が居ない
-- 子の起動: stone では libc26 の `spawn`，ホスト (`-DNCC_HOST`) では `fork`・`execv`・`waitpid`。同じソースを両方で組む
+- 子の起動: stone では libc の `spawn` (S2 は libc26，S3 から libc27)，ホスト (`-DNCC_HOST`) では `fork`・`execv`・`waitpid`。同じソースを両方で組む
 
 ### 9.2 kernel30
 
@@ -285,7 +285,7 @@ libc26 の `malloc` は K&R の方式で，`free` がアドレス順のフリー
 
 `-Wl,-T,<台本>` のように `-Wl,` の中に書かれた名前も，stone の根へ写すファイルとして拾う必要があった (ncc19.sh)。
 
-## 10. S3: mk の新しい世代 mk21 (2026-10-28，設計)
+## 10. S3: mk の新しい世代 mk21 と環境変数 (2026-10-28〜12-01)
 
 ### 10.1 測ったこと
 
@@ -343,3 +343,17 @@ Kbuild で見つかり直したこと (どれも GNU make 4.4.1 で振舞いを�
 - `-n` でも読み込む記述は作り直して読み直す (命令行の目標に挙げたものは除く)。`-n` で命令を出しただけの目標にも `is up to date` と言わない
 
 stone の上では，sh2 が `>` で結んだ出力を mk21 の子 (sh2) が継ぐと書いた内容が残らない。試験は出力を端末に出して console から切り出す。
+
+### 10.5 環境変数 (kernel31・libc27，2026-12-01)
+
+mk21 が `export` した変数を子へ渡すため，OS に環境変数を入れた。
+
+| 層 | 変えたこと |
+|---|---|
+| kernel31 | 子のスタックを Linux と同じ `[argc][argv...][0][envp...][0]` にした。前置部は argc と argv しか読まないので，既存のプログラムはそのまま動く。spawn3 (504) は spawn2 の記録に envp を足した 6 語を受ける。getenvp (505) は走っているプロセスが受け取った envp の番地を返す。spawn (500)・spawn2 (501)，および envp が 0 の spawn3 の子は，呼んだプロセスが受け取った環境をそのまま受け取る。環境の文字列は引数と同じ器 (32 KiB・1,024 語) に写し，溢れたら E2BIG で落とす。最初のプロセスの環境は空である |
+| libc27 | libc26 の複製に posix/env.c を足した。`environ` は `*__environp()` を指すマクロで，最初に使われた時に getenvp で番地を訊いて取り込む。`getenv`・`setenv`・`unsetenv`・`putenv` を持ち，書き換えは表を確保した領域へ写してから行う。`spawn`・`spawn2` は `environ` を，`spawne` は与えた envp を spawn3 で渡す。spawn3 を持たないカーネルの上では spawn2 で起動し直す (環境は渡らない) |
+| mk21 | stone でも環境を変数として取り込み，命令と `$(shell)` を `spawne` で走らせて `build_env` の環境を渡す。読み込む記述を作り直した後の起動し直しでも `MAKE_RESTARTS` を渡す。一時ファイルの名前に `MAKELEVEL` を入れる (子の mk21 が親の sh2 の読んでいる命令を切り詰めないように) |
+
+sh2 は libc26 のまま組んであり，spawn (500) で命令を起動する。kernel31 はその子に sh2 が受け取った環境を渡すので，mk21 -> sh2 -> 子の経路で環境が届く。npp1・ncc・mk21 は libc27 とリンクする。
+
+確かめは tests/stage019/mk/env.mk で行う。`export` した変数を，`$(MAKE)` で起動した子の mk21 が環境から読んで出す。stone の上で mk21 -> sh2 -> mk21 と渡り，GNU make と同じ出力になる。

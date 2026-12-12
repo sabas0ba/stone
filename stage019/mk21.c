@@ -48,11 +48,11 @@
  * ---- stone の上で ----
  *
  * 命令は今は sh2 に一時ファイルで渡す (sh2 は -c を持たない。S4 の sh が
- * できたら $(SHELL) -c に揃える)。環境は libc27 / kernel31 (S3 の後半) が
- * 入るまで子へ渡らない。MK_HOST を定義するとホストの POSIX (fork・execve・
- * waitpid) で組む。
+ * できたら $(SHELL) -c に揃える)。環境は libc27 の spawne で子へ渡す
+ * (kernel31 が要る。sh2 は受けた環境をそのまま自分の子へ渡す)。
+ * MK_HOST を定義するとホストの POSIX (fork・execve・waitpid) で組む。
  *
- * C89 で書く。cc15as と libc26 で stone の OS 向けに，ホストの gcc で
+ * C89 で書く。cc15as と libc27 で stone の OS 向けに，ホストの gcc で
  * ホスト向けに組む。
  *
  * mk20 までの経緯は stage017/mk20.c の頭の註にある。
@@ -71,9 +71,6 @@
 #include <errno.h>
 #include <limits.h>
 extern char **environ;
-#else
-/* libc26 は getenv を持つ (常に 0 を返す) が stdlib.h に宣言が無い */
-char *getenv(char *name);
 #endif
 
 typedef unsigned long long mtime_t;
@@ -2992,9 +2989,18 @@ static char *shell_output(const char *cmd, int *status)
 }
 #else
 /* stone: sh2 は -c を持たないので命令を一時ファイルに書いて渡す。環境は
- * libc27 / kernel31 が入るまで渡らない */
-#define MK_TMP "_mk.sh"
-#define MK_OUT "_mk.out"
+ * spawne で渡す */
+/* 一時ファイルの名前には MAKELEVEL を入れる。子の mk21 が同じ場所で
+ * 同じ名前を切り詰めると，親の sh2 が読んでいる途中の命令が消える */
+static char mk_tmp[32], mk_out[32];
+#define MK_TMP tmp_name(mk_tmp, "sh")
+#define MK_OUT tmp_name(mk_out, "out")
+
+static char *tmp_name(char *buf, const char *ext)
+{
+    sprintf(buf, "_mk%d.%s", makelevel, ext);
+    return buf;
+}
 
 static int write_tmp(const char *cmd)
 {
@@ -3010,15 +3016,18 @@ static int write_tmp(const char *cmd)
 static int run_cmd(const char *cmd, int out_fd)
 {
     char *av[3];
+    char **env;
     int r;
     (void)out_fd;
     if (write_tmp(cmd) < 0)
         die("*** 一時ファイルが作れない: %s", MK_TMP, 0);
+    env = build_env();
     fflush(stdout);
     av[0] = "/bin/sh2";
     av[1] = MK_TMP;
     av[2] = 0;
-    r = spawn2("/bin/sh2", av, 0, 0, 0);
+    r = spawne("/bin/sh2", av, 0, 0, 0, env);
+    free_env(env);
     unlink(MK_TMP);
     return r < 0 ? 127 : r;
 }
@@ -3026,14 +3035,17 @@ static int run_cmd(const char *cmd, int out_fd)
 static char *shell_output(const char *cmd, int *status)
 {
     char *av[3], *r;
+    char **env;
     size_t len;
     if (write_tmp(cmd) < 0)
         die("*** 一時ファイルが作れない: %s", MK_TMP, 0);
     fflush(stdout);
+    env = build_env();
     av[0] = "/bin/sh2";
     av[1] = MK_TMP;
     av[2] = 0;
-    *status = spawn2("/bin/sh2", av, 0, MK_OUT, 0);
+    *status = spawne("/bin/sh2", av, 0, MK_OUT, 0, env);
+    free_env(env);
     unlink(MK_TMP);
     r = read_file(MK_OUT, &len);
     unlink(MK_OUT);
@@ -4010,7 +4022,6 @@ int main(int argc, char **argv)
     v = getenv("MAKE_RESTARTS");
     restarts = v ? atoi(v) : 0;
 
-#ifdef MK_HOST
     /* 環境を変数に取り込む (SHELL と MAKEFLAGS は除く) */
     {
         char **e;
@@ -4031,7 +4042,6 @@ int main(int argc, char **argv)
             free(name);
         }
     }
-#endif
     /* $(MAKE) は起動した時の場所で解く (-C で移る前) */
     self = self_path(argv[0]);
     v = getenv("MAKEFLAGS");
@@ -4181,24 +4191,19 @@ int main(int argc, char **argv)
     if (remake_makefiles()) {
         if (restarts >= 10)
             die("*** 記述を作り直す回数が多すぎる.  Stop.", 0, 0);
-#ifdef MK_HOST
         {
             char nb[32];
             sprintf(nb, "%d", restarts + 1);
             setenv("MAKE_RESTARTS", nb, 1);
             fflush(stdout);
+#ifdef MK_HOST
             execv(self, argv);
             die("*** 自分を起動し直せない: %s", self, 0);
-        }
 #else
-        {
-            char nb[32];
-            sprintf(nb, "%d", restarts + 1);
-            (void)nb;
-            fflush(stdout);
+            /* stone に exec は無い。子として起動し直し，その終了コードで終わる */
             exit(spawn2(self, argv, 0, 0, 0));
-        }
 #endif
+        }
     }
     for (i = 0; i < nmfiles; i++)
         if (!mfiles[i].path && !mfiles[i].optional && !path_exists(mfiles[i].name)) {
