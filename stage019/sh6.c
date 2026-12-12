@@ -1,4 +1,23 @@
-/* sh5.c --- POSIX 部分集合のシェルの第 5 世代 (docs/stage017-gcc.md 5.9)
+/* sh6.c --- POSIX 部分集合のシェルの第 6 世代 (docs/stage019-linux.md 11 章)
+ *
+ * stage017/sh5.c の複製に，Linux の Kbuild が make 経由で呼ぶ形を足して
+ * いく。11.3 節の第 1 段で足したのは次の 3 つである。
+ *
+ *   -c 文字列   `sh -c 'cmd' [名前 [引数...]]`。make はレシピをこの形で
+ *               渡す (mk21 の $(SHELL) -c)。一時ファイルを経ない
+ *   環境        起動時に environ を読み込み，輸出の印 (exp) を付ける。
+ *               外部コマンドへは輸出された変数だけを spawne で渡す
+ *   export      export NAME[=値] と export -p。unset は変数を本当に消す
+ *
+ * 前置の代入 (`VAR=値 cmd`) は，sh5 では恒久の代入だった。sh6 では
+ * POSIX どおり**そのコマンドの間だけ**有効で，輸出される。特殊組込み
+ * (: eval exit export set shift unset) の前と，コマンドが無い行では
+ * これまでどおり恒久である。
+ *
+ * SH_HOST を定義するとホストの cc でも組める (11.3)。spawne を fork と
+ * execve で置き換えるだけで，振舞いは stone の上と同じにしてある。
+ *
+ * 以下は sh5 の註である。
  *
  * `sh4` との差は 1 つ —— **経路展開 (glob) を持つ**。
  *
@@ -46,6 +65,78 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+
+#ifdef SH_HOST
+/* ホストで組むときの spawne (11.3)。stone の libc27 と同じ受け方をする:
+ * in・out・err はファイル名で，0 なら受け継ぎ，名前なら開き直す (out と
+ * err は切り詰める)。子が終わるのを待って終了状態を返し，起動できな
+ * ければ -1 を返す。
+ *
+ * stone との違いは 1 つで，斜線を含まない名前は環境の PATH から探す。
+ * stone のカーネルは名前をそのままファイルとして引く */
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+extern char **environ;
+
+static char hostpath[4096];
+
+static char *hostfind(char *name, char **envp) {
+  char *pth;
+  char **e;
+  if (strchr(name, '/') != 0)
+    return access(name, X_OK) == 0 ? name : 0;
+  pth = "/usr/bin:/bin";
+  for (e = envp; *e != 0; e = e + 1)
+    if (strncmp(*e, "PATH=", 5) == 0) { pth = *e + 5; break; }
+  while (*pth) {
+    char *end;
+    int dl;
+    end = strchr(pth, ':');
+    dl = end ? (int)(end - pth) : (int)strlen(pth);
+    if (dl == 0) { hostpath[0] = '.'; dl = 1; }
+    else memcpy(hostpath, pth, (size_t)dl);
+    if (dl + 1 + strlen(name) + 1 <= sizeof hostpath) {
+      hostpath[dl] = '/';
+      strcpy(hostpath + dl + 1, name);
+      if (access(hostpath, X_OK) == 0) return hostpath;
+    }
+    if (end == 0) break;
+    pth = end + 1;
+  }
+  return 0;
+}
+
+static void hostredir(char *name, int fd, int flags) {
+  int nf;
+  if (name == 0) return;
+  nf = open(name, flags, 0666);
+  if (nf < 0) { perror(name); _exit(127); }
+  if (nf != fd) { dup2(nf, fd); close(nf); }
+}
+
+static int spawne(char *path, char **argv, char *in, char *out, char *err,
+                  char **envp) {
+  pid_t pid;
+  int stt;
+  char *full;
+  if (envp == 0) envp = environ;
+  full = hostfind(path, envp);
+  if (full == 0) return -1;
+  pid = fork();
+  if (pid < 0) return -1;
+  if (pid == 0) {
+    hostredir(in, 0, O_RDONLY);
+    hostredir(out, 1, O_WRONLY | O_CREAT | O_TRUNC);
+    hostredir(err, 2, O_WRONLY | O_CREAT | O_TRUNC);
+    execve(full, argv, envp);
+    _exit(127);
+  }
+  if (waitpid(pid, &stt, 0) < 0) return -1;
+  if (WIFEXITED(stt)) return WEXITSTATUS(stt);
+  return 128 + WTERMSIG(stt);
+}
+#endif
 
 /* ---- 器の大きさ ---- */
 #define NSRC   65536            /* 読み込む脚本の最大 */
@@ -101,6 +192,7 @@ struct var {
   char *name;
   char *val;
   int mark;                     /* local の境界を戻すための丈 */
+  int exp;                      /* 1 なら輸出する (環境として子へ渡す) */
 };
 
 struct fun {
@@ -132,6 +224,7 @@ struct loc {
   char *name;
   char *old;
   int existed;
+  int exp;
 };
 static struct loc locs[NLOC];
 static int nloc;
@@ -169,7 +262,7 @@ static struct var *vfind(char *name) {
 static char *vget(char *name) {
   struct var *v;
   v = vfind(name);
-  if (v == 0) return "";
+  if (v == 0 || v->val == 0) return "";
   return v->val;
 }
 
@@ -181,13 +274,108 @@ static void vset(char *name, char *val) {
   vars[nvar].name = sdup0(name);
   vars[nvar].val = sdup0(val);
   vars[nvar].mark = 0;
+  vars[nvar].exp = 0;
   nvar = nvar + 1;
 }
 
+/* 変数を消す。sh5 までは値を空にするだけだったが，それでは輸出の印が
+ * 残り，空の値が環境として子へ渡ってしまう。**表から取り除く** */
 static void vunset(char *name) {
+  int i;
+  for (i = nvar - 1; i >= 0; i = i - 1)
+    if (strcmp(vars[i].name, name) == 0) break;
+  if (i < 0) return;
+  for (; i + 1 < nvar; i = i + 1) vars[i] = vars[i + 1];
+  nvar = nvar - 1;
+}
+
+/* 輸出の印を付ける。値の無い名前は「値が無いまま輸出の印だけ持つ」
+ * (val == 0)。値が入ったときに環境へ出る (POSIX の export NAME) */
+static void vexport(char *name) {
   struct var *v;
   v = vfind(name);
-  if (v != 0) v->val = "";
+  if (v == 0) {
+    vset(name, "");
+    v = vfind(name);
+    v->val = 0;
+  }
+  v->exp = 1;
+}
+
+/* 退避しておいた状態へ戻す (local と前置の代入が使う) */
+static void vrestore(char *name, int existed, char *val, int exp) {
+  struct var *v;
+  if (!existed) { vunset(name); return; }
+  v = vfind(name);
+  if (v == 0) { vset(name, ""); v = vfind(name); }
+  v->val = val;
+  v->exp = exp;
+}
+
+/* ---- 環境 ----
+ *
+ * 子へ渡す環境 ("NAME=値" の並び) を作る。器はカーネル (kernel31) の
+ * 上限と同じ 32 KiB / 1024 語にしてある。argv と環境は同じ器を分け合う
+ * ので，ここで収まっても spawn が E2BIG を返すことはありうる。
+ * 文字列の置き場 (sarena) を使わないのは，外部コマンドを呼ぶたびに
+ * 環境ぶんずつ減っていくからである */
+#define NENVB 32768
+#define NENVV 1024
+static char envbuf[NENVB];
+static char *envvec[NENVV + 1];
+
+static char **buildenv(void) {
+  int i;
+  int n;
+  int k;
+  n = 0;
+  k = 0;
+  for (i = 0; i < nvar; i = i + 1) {
+    int ln;
+    int lv;
+    if (!vars[i].exp || vars[i].val == 0) continue;
+    ln = (int)strlen(vars[i].name);
+    lv = (int)strlen(vars[i].val);
+    if (k >= NENVV || n + ln + lv + 2 > NENVB) {
+      fputs("sh6: environment too large\n", stderr);
+      break;
+    }
+    envvec[k] = envbuf + n;
+    memcpy(envbuf + n, vars[i].name, (size_t)ln);
+    envbuf[n + ln] = '=';
+    memcpy(envbuf + n + ln + 1, vars[i].val, (size_t)lv + 1);
+    n = n + ln + lv + 2;
+    k = k + 1;
+  }
+  envvec[k] = 0;
+  return envvec;
+}
+
+/* 起動時に environ を変数表へ読み込み，輸出の印を付ける。
+ * 名前として正しくないもの (例えば "1=x") は読み飛ばす */
+static void importenv(void) {
+  char **e;
+  for (e = environ; e != 0 && *e != 0; e = e + 1) {
+    char *eq;
+    char *q;
+    int ok;
+    eq = strchr(*e, '=');
+    if (eq == 0 || eq == *e) continue;
+    ok = 1;
+    for (q = *e; q < eq; q = q + 1) {
+      int c;
+      c = (int)(unsigned char)*q;
+      if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+            || (q > *e && c >= '0' && c <= '9'))) { ok = 0; break; }
+    }
+    if (!ok) continue;
+    {
+      char *name;
+      name = sdup(*e, (int)(eq - *e));
+      vset(name, eq + 1);
+      vfind(name)->exp = 1;
+    }
+  }
 }
 
 /* ---- 字句 ----
@@ -1565,6 +1753,45 @@ static int b_unset(int ac, char **av) {
   return 0;
 }
 
+/* export NAME[=値]... / export -p。-p (と引数なし) は輸出された変数を
+ * 「export NAME='値'」の形で並べる。値の ' は '\'' と書く */
+static int b_export(int ac, char **av) {
+  int i;
+  if (ac == 1 || (ac == 2 && strcmp(av[1], "-p") == 0)) {
+    for (i = 0; i < nvar; i = i + 1) {
+      char *q;
+      if (!vars[i].exp) continue;
+      outs("export ");
+      outs(vars[i].name);
+      if (vars[i].val != 0) {
+        outs("='");
+        for (q = vars[i].val; *q; q = q + 1) {
+          if (*q == '\'') outs("'\\''");
+          else {
+            char cb[2];
+            cb[0] = *q;
+            cb[1] = 0;
+            outs(cb);
+          }
+        }
+        outs("'");
+      }
+      outs("\n");
+    }
+    return 0;
+  }
+  for (i = 1; i < ac; i = i + 1) {
+    char *eq;
+    char *name;
+    if (strcmp(av[i], "--") == 0) continue;
+    eq = strchr(av[i], '=');
+    name = eq ? sdup(av[i], (int)(eq - av[i])) : av[i];
+    if (eq) vset(name, eq + 1);
+    vexport(name);
+  }
+  return 0;
+}
+
 static int b_eval(int ac, char **av) {
   int i;
   int n;
@@ -1670,6 +1897,7 @@ static int builtin(int ac, char **av, int *st) {
   if (strcmp(c, "set") == 0) { *st = b_set(ac, av); return 1; }
   if (strcmp(c, "shift") == 0) { *st = b_shift(ac, av); return 1; }
   if (strcmp(c, "unset") == 0) { *st = b_unset(ac, av); return 1; }
+  if (strcmp(c, "export") == 0) { *st = b_export(ac, av); return 1; }
   if (strcmp(c, "eval") == 0) { *st = b_eval(ac, av); return 1; }
   if (strcmp(c, "read") == 0) { *st = b_read(ac, av); return 1; }
   if (strcmp(c, "exit") == 0) { *st = b_exit(ac, av); return 1; }
@@ -1690,6 +1918,7 @@ static int builtin(int ac, char **av, int *st) {
         locs[nloc].name = sdup0(name);
         locs[nloc].existed = (v != 0);
         locs[nloc].old = (v != 0) ? v->val : "";
+        locs[nloc].exp = (v != 0) ? v->exp : 0;
         nloc = nloc + 1;
       }
       vset(name, eq ? eq + 1 : "");
@@ -1702,25 +1931,40 @@ static int builtin(int ac, char **av, int *st) {
 
 /* ---- 実行 ---- */
 
+static int runcmd(char *in, char *out, int app, char *err, int errdup);
+
+/* 特殊組込み (POSIX 2.14) か。前に置いた代入が恒久になる */
+static int isspecial(char *c) {
+  return strcmp(c, ":") == 0 || strcmp(c, "eval") == 0
+      || strcmp(c, "exit") == 0 || strcmp(c, "export") == 0
+      || strcmp(c, "set") == 0 || strcmp(c, "shift") == 0
+      || strcmp(c, "unset") == 0;
+}
+
+/* 1 つの簡単コマンドに前置できる代入の数 */
+#define NASG 64
+
 /* 簡単コマンド。代入だけの行は変数に入れて終わる */
 static int runsimple(int n) {
   int i;
   int st;
-  int k;
   char *in;
   char *out;
   int app;
-  char *sin;
-  char *sout;
-  int sapp;
-  int nassign;
   int errdup;
   char *err;
-  char *serr;
+  int nassign;
+  char *aw[NASG];               /* 代入の語 (NAME=値 の値はまだ展開しない) */
+  char *an[NASG];
+  char *av_[NASG];
+  int aex[NASG];                /* 退避: あったか */
+  char *aold[NASG];             /* 退避: 元の値 */
+  int aexp[NASG];               /* 退避: 輸出の印 */
 
   argc_ = 0;
   nassign = 0;
-  /* 先頭に並ぶ VAR=val は代入である。展開してから入れる */
+  /* 先頭に並ぶ VAR=val は代入である。値はコマンドの語を展開してから
+   * 展開する (POSIX 2.9.1。`X=1 echo $X` は元の X を出す) */
   for (i = 0; i < nd[n].wn; i = i + 1) {
     char *w;
     char *eq;
@@ -1733,9 +1977,9 @@ static int runsimple(int n) {
       for (q = w; q < eq; q = q + 1)
         if (!isnamec((int)(unsigned char)*q)) { ok = 0; break; }
       if (ok) {
-        char *name;
-        name = sdup(w, (int)(eq - w));
-        vset(name, expandone(eq + 1));
+        if (nassign >= NASG) { fputs("sh6: too many assignments\n", stderr); exit(2); }
+        an[nassign] = sdup(w, (int)(eq - w));
+        aw[nassign] = eq + 1;
         nassign = nassign + 1;
         continue;
       }
@@ -1787,7 +2031,40 @@ static int runsimple(int n) {
     }
   }
 
-  if (argc_ == 0) return 0;                     /* 代入だけ */
+  for (i = 0; i < nassign; i = i + 1) av_[i] = expandone(aw[i]);
+
+  /* 代入だけの行と特殊組込みの前の代入は恒久である */
+  if (argc_ == 0 || isspecial(argv_[0])) {
+    for (i = 0; i < nassign; i = i + 1) vset(an[i], av_[i]);
+    if (argc_ == 0) return 0;                   /* 代入だけ */
+    return runcmd(in, out, app, err, errdup);
+  }
+
+  /* それ以外では，そのコマンドの間だけ値を入れて輸出する */
+  for (i = 0; i < nassign; i = i + 1) {
+    struct var *v;
+    v = vfind(an[i]);
+    aex[i] = (v != 0);
+    aold[i] = v ? v->val : 0;
+    aexp[i] = v ? v->exp : 0;
+    vset(an[i], av_[i]);
+    vfind(an[i])->exp = 1;
+  }
+  st = runcmd(in, out, app, err, errdup);
+  for (i = nassign - 1; i >= 0; i = i - 1)
+    vrestore(an[i], aex[i], aold[i], aexp[i]);
+  return st;
+}
+
+/* 展開とリダイレクトの解決を済ませた簡単コマンドを走らせる。
+ * 語は argv_[0..argc_) にある */
+static int runcmd(char *in, char *out, int app, char *err, int errdup) {
+  int st;
+  int k;
+  char *sin;
+  char *sout;
+  int sapp;
+  char *serr;
 
   /* 関数か? */
   for (k = 0; k < nfun; k = k + 1) {
@@ -1807,7 +2084,8 @@ static int runsimple(int n) {
        * 大域に残る (POSIX) */
       while (nloc > vmark) {
         nloc = nloc - 1;
-        vset(locs[nloc].name, locs[nloc].old);
+        vrestore(locs[nloc].name, locs[nloc].existed, locs[nloc].old,
+                 locs[nloc].exp);
       }
       nposn = savedn;
       for (i2 = 0; i2 <= savedn && i2 < NPOS; i2 = i2 + 1) pos[i2] = saved[i2];
@@ -1838,7 +2116,9 @@ static int runsimple(int n) {
   /* 2>&1 は「標準エラーを標準出力と同じ先へ」。out が決まっていれば
    * それを err にも渡す */
   if (errdup && err == 0) err = out;
-  st = spawn2(argv_[0], argv_, in, out, err);
+  /* 輸出された変数だけを環境として渡す (11.3)。spawne は envp が 0 なら
+   * environ を渡すので，空の環境でも 0 ではなく {0} を渡す */
+  st = spawne(argv_[0], argv_, in, out, err, buildenv());
   if (st < 0) {
     errs(argv_[0]);
     errs(": not found\n");
@@ -2020,27 +2300,82 @@ static int runstr(char *s) {
   return st;
 }
 
+/* src に読み込んだ脚本を頭から走らせ，終了状態を返す */
+static int runtop(void) {
+  int t;
+  ip = src;
+  lex();
+  for (;;) {
+    skipnl();
+    if (toktype == T_EOF) break;
+    t = p_list();
+    if (t < 0) break;
+    runtree(t);
+    if (exiting) break;
+  }
+  fflush(stdout);
+  return exiting ? exitst : lastst;
+}
+
 int main(int argc, char **argv) {
   int fd;
   int n;
   int i;
-  int t;
+  int cflag;
 
-  pos[0] = (argc > 0) ? argv[0] : "sh2";
+  pos[0] = (argc > 0) ? argv[0] : "sh6";
   nposn = 0;
+  importenv();
 
-  if (argc > 1) {
-    fd = open(argv[1], O_RDONLY);
+  /* 先頭の選択肢。-c だけを解釈し，ほかの 1 文字の選択肢 (-e など) は
+   * set -e と同じく黙って読み飛ばす (11.3。set -e は第 2 段で持つ) */
+  cflag = 0;
+  i = 1;
+  while (i < argc && argv[i][0] == '-' && argv[i][1] != 0) {
+    char *q;
+    if (strcmp(argv[i], "--") == 0) { i = i + 1; break; }
+    for (q = argv[i] + 1; *q; q = q + 1)
+      if (*q == 'c') cflag = 1;
+    i = i + 1;
+  }
+
+  if (cflag) {
+    /* sh -c 文字列 [名前 [引数...]]。名前が $0，その後が $1.. になる */
+    int ln;
+    int j;
+    if (i >= argc) {
+      fputs("sh6: -c requires an argument\n", stderr);
+      return 2;
+    }
+    ln = (int)strlen(argv[i]);
+    if (ln >= NSRC) {
+      fputs("sh6: -c string too long\n", stderr);
+      return 2;
+    }
+    memcpy(src, argv[i], (size_t)ln + 1);
+    i = i + 1;
+    if (i < argc) { pos[0] = argv[i]; i = i + 1; }
+    for (j = 1; i < argc && j < NPOS; i = i + 1, j = j + 1) {
+      pos[j] = argv[i];
+      nposn = j;
+    }
+    return runtop();
+  }
+
+  if (i < argc) {
+    int j;
+    fd = open(argv[i], O_RDONLY);
     if (fd < 0) {
-      fputs("sh2: cannot open ", stderr);
-      fputs(argv[1], stderr);
+      fputs("sh6: cannot open ", stderr);
+      fputs(argv[i], stderr);
       fputs("\n", stderr);
       return 1;
     }
-    pos[0] = argv[1];
-    for (i = 2; i < argc && i - 1 < NPOS; i = i + 1) {
-      pos[i - 1] = argv[i];
-      nposn = i - 1;
+    pos[0] = argv[i];
+    i = i + 1;
+    for (j = 1; i < argc && j < NPOS; i = i + 1, j = j + 1) {
+      pos[j] = argv[i];
+      nposn = j;
     }
   } else {
     fd = 0;
@@ -2056,18 +2391,7 @@ int main(int argc, char **argv) {
   }
   if (fd != 0) close(fd);
   src[n] = 0;
-
-  ip = src;
-  lex();
-  for (;;) {
-    skipnl();
-    if (toktype == T_EOF) break;
-    t = p_list();
-    if (t < 0) break;
-    runtree(t);
-    if (exiting) break;
-  }
-  return exiting ? exitst : lastst;
+  return runtop();
 }
 
 /* ---- 外部の道具 (組込みとして持つ。docs/stage016-os.md 11.2) ----
@@ -2786,7 +3110,7 @@ static int t_touch(int ac, char **av) {
     if (av[i][0] == '-' && av[i][1] != 0) continue;
     fd = open(av[i], O_RDONLY);
     if (fd >= 0) { close(fd); continue; }
-    fd = open(av[i], O_WRONLY | O_CREAT | O_TRUNC);
+    fd = open(av[i], O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) { st = 1; continue; }
     close(fd);
   }

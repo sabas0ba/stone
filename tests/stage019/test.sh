@@ -28,8 +28,13 @@
 #      2 度目に走る命令の列も行ごとに一致すること
 #  11. 小さな記述 (tests/stage019/mk) を stone の上の mk21 で走らせた出力が，
 #      GNU make で作った期待と一致すること
-#  12. mk21 が輸出した変数が，kernel31 と libc27 により sh2 を経て子の mk21 の
-#      環境に届くこと
+#  12. mk21 が輸出した変数が，kernel31 と libc27 により sh6 ($(SHELL) -c) を経て
+#      子の mk21 の環境に届くこと
+#
+# S4 (sh6。同 11 章) で見るのは
+#
+#  13. sh6 の -c と環境 (export・unset・前置の代入・子への受け渡し) が，ホストの
+#      dash と同じ振舞いをすること。ホスト版と stone の上の sh6 の両方で見る
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -228,13 +233,31 @@ for n in vars rules uptodate dryrun env; do
     rules) what="型規則・静的型規則・順序だけの依存・目標特有と型特有の変数・VPATH・複数の目標の型規則・二次展開・重なった依存・:: の規則" ;;
     uptodate) what="依存の順に作る" ;;
     dryrun) what="-n でも読み込む記述を作り直す" ;;
-    env) what="輸出した変数が sh2 を経て子の mk21 の環境に届く (kernel31・libc27)" ;;
+    env) what="輸出した変数が sh6 を経て子の mk21 の環境に届く (kernel31・libc27)" ;;
     esac
     cmp -s "tests/stage019/mk/$n.expect" "$out/mk/$n.out"
     report $? "stone: $n.mk ($what) が GNU make と同じ出力を出す"
 done
 [ "$(cat "$out/mk/uptodate2.out")" = "mk: Nothing to be done for 'all'." ]
 report $? "stone: 2 度目は何も作らない (時刻で古さを判定する)"
+
+section "sh6: -c と環境 (docs/stage019-linux.md 11 章)"
+
+# 期待はホストの dash で作った (tools/sh6.sh の頭の註)
+sh tools/sh6.sh host > /dev/null 2>&1
+report $? "host: sh6 をホストの cc で組む"
+sh tools/sh6.sh check-host "$out/sh-host" > /dev/null 2>&1
+sh tools/sh6.sh stone "$out/sh" > "$out/sh.log" 2>&1
+for n in c env; do
+    case "$n" in
+    c) what="-c 文字列 [名前 [引数]] と終了状態" ;;
+    env) what="export・unset・前置の代入と，子と孫への環境の受け渡し" ;;
+    esac
+    cmp -s "tests/stage019/sh/$n.expect" "$out/sh-host/$n.out"
+    report $? "host: $n.sh ($what) が dash と同じ出力を出す"
+    cmp -s "tests/stage019/sh/$n.expect" "$out/sh/$n.out"
+    report $? "stone: $n.sh ($what) が dash と同じ出力を出す"
+done
 
 section "kernel30: 64 語を超える引数を子に渡す (docs/stage019-linux.md 9 章)"
 
