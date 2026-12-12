@@ -191,7 +191,7 @@ CI は `tmp/build/` を actions/cache で再利用し，変更のあった Stage
 | 実行 | 内容 |
 |---|---|
 | push / pull_request | キャッシュを復元し，変更のあった Stage だけ再ビルド。生成物と `.md` の SHA-256 照合は毎回全 Stage で行う |
-| 週次 (schedule) | `STONE_FORCE_BUILD=1` でキャッシュを使わずゼロから全段を再ビルドし，再現性そのものを検証する |
+| 手動実行 (workflow_dispatch, `full=true`) | `STONE_FORCE_BUILD=1` でキャッシュを使わずゼロから全段を再ビルドし，再現性そのものを検証する。定期実行はしない |
 
 ### 1.4 スタンプの粒度 (Stage 15 の 3 分割)
 
@@ -255,9 +255,9 @@ Ctrl-C のどれでも起きる。**再開の単位が粗いと，そのたび�
 | `STONE_FORCE_TEST=1` | 検査のスタンプを無視する |
 | `STONE_FORCE_TCC=1` | 自己ホストのスタンプを無視する |
 
-CI の週次 (schedule) は前 2 つを設定し，キャッシュも使わずゼロから作る。
+CI の手動実行 (workflow_dispatch, `full=true`) は前 2 つを設定し，キャッシュも使わずゼロから作る。
 **「速い経路」と「正しさを保証する経路」を分ける**のが要点で，
-push / PR は前者，週次は後者である。
+push / PR は前者，`full=true` の手動実行は後者である。
 
 ### 1.6 QEMU を通す実行の結果が一定しない (CI でのみ)
 
