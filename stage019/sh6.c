@@ -6,7 +6,7 @@
  *   -c 文字列   `sh -c 'cmd' [名前 [引数...]]`。make はレシピをこの形で
  *               渡す (mk21 の $(SHELL) -c)。一時ファイルを経ない
  *   環境        起動時に environ を読み込み，輸出の印 (exp) を付ける。
- *               外部コマンドへは輸出された変数だけを spawne で渡す
+ *               外部コマンドへは輸出された変数だけを spawnf で渡す
  *   export      export NAME[=値] と export -p。unset は変数を本当に消す
  *
  * 前置の代入 (`VAR=値 cmd`) は，sh5 では恒久の代入だった。sh6 では
@@ -14,8 +14,20 @@
  * (: eval exit export set shift unset) の前と，コマンドが無い行では
  * これまでどおり恒久である。
  *
- * SH_HOST を定義するとホストの cc でも組める (11.3)。spawne を fork と
+ * SH_HOST を定義するとホストの cc でも組める (11.3)。spawnf を fork と
  * execve で置き換えるだけで，振舞いは stone の上と同じにしてある。
+ *
+ * 第 2 段 (11.5) で入出力のつなぎ替えを直した。libc28 の spawnf
+ * (kernel32 の spawn4) で外部コマンドへ追記と fd 1・2 の入替えを渡す。
+ *
+ *   - つなぎ替えた先は，つなぎ替えた時に作るか切り詰め，その後は追記で
+ *     書く。`{ cmd; echo; } > f` で外部コマンドの出力が残り，`: > f`
+ *     でファイルができる
+ *   - `2>&1` と `>&2` を区別し，組込みにも外部コマンドにも効かせる。
+ *     sh5 はどちらも「標準エラーを標準出力へ」と読み，標準出力が端末の
+ *     ときは何もしなかった
+ *   - `2>>` を受ける。{ } や関数・if などの複合命令に付いた 2> と
+ *     2>&1 も効かせる (sh5 は < > >> だけを当てていた)
  *
  * 以下は sh5 の註である。
  *
@@ -67,10 +79,11 @@
 #include <unistd.h>
 
 #ifdef SH_HOST
-/* ホストで組むときの spawne (11.3)。stone の libc27 と同じ受け方をする:
- * in・out・err はファイル名で，0 なら受け継ぎ，名前なら開き直す (out と
- * err は切り詰める)。子が終わるのを待って終了状態を返し，起動できな
- * ければ -1 を返す。
+/* ホストで組むときの spawnf (11.3・11.5)。stone の libc28 と同じ受け方を
+ * する: in・out・err はファイル名で，0 なら受け継ぎ，名前なら開き直す
+ * (out と err は flags に SPAWN_OAPP・SPAWN_EAPP があれば追記，無ければ
+ * 切り詰め)。SPAWN_O2・SPAWN_E1 は名前の無い fd 1・2 を親の fd 2・1 に
+ * する。子が終わるのを待って終了状態を返し，起動できなければ -1 を返す。
  *
  * stone との違いは 1 つで，斜線を含まない名前は環境の PATH から探す。
  * stone のカーネルは名前をそのままファイルとして引く */
@@ -78,6 +91,11 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 extern char **environ;
+
+#define SPAWN_OAPP 1
+#define SPAWN_EAPP 2
+#define SPAWN_E1   4
+#define SPAWN_O2   8
 
 static char hostpath[4096];
 
@@ -115,8 +133,8 @@ static void hostredir(char *name, int fd, int flags) {
   if (nf != fd) { dup2(nf, fd); close(nf); }
 }
 
-static int spawne(char *path, char **argv, char *in, char *out, char *err,
-                  char **envp) {
+static int spawnf(char *path, char **argv, char *in, char *out, char *err,
+                  char **envp, int flags) {
   pid_t pid;
   int stt;
   char *full;
@@ -126,9 +144,19 @@ static int spawne(char *path, char **argv, char *in, char *out, char *err,
   pid = fork();
   if (pid < 0) return -1;
   if (pid == 0) {
+    int o1;
+    int o2;
+    o1 = dup(1);
+    o2 = dup(2);
+    if ((flags & SPAWN_O2) && out == 0) dup2(o2, 1);
+    if ((flags & SPAWN_E1) && err == 0) dup2(o1, 2);
+    close(o1);
+    close(o2);
     hostredir(in, 0, O_RDONLY);
-    hostredir(out, 1, O_WRONLY | O_CREAT | O_TRUNC);
-    hostredir(err, 2, O_WRONLY | O_CREAT | O_TRUNC);
+    hostredir(out, 1, O_WRONLY | O_CREAT
+              | ((flags & SPAWN_OAPP) ? O_APPEND : O_TRUNC));
+    hostredir(err, 2, O_WRONLY | O_CREAT
+              | ((flags & SPAWN_EAPP) ? O_APPEND : O_TRUNC));
     execve(full, argv, envp);
     _exit(127);
   }
@@ -173,6 +201,7 @@ static int spawne(char *path, char **argv, char *in, char *out, char *err,
 #define R_HERE   4              /* << (本文は word に入れてある) */
 #define R_DUP    5              /* >&N / <&N */
 #define R_ERR    6              /* 2>file (標準エラーのつなぎ替え) */
+#define R_ERRAPP 7              /* 2>>file (sh6。sh5 は 2> と同じに扱った) */
 
 struct node {
   int kind;
@@ -688,7 +717,8 @@ static int p_redir(int *rn) {
   if (fd < 0) fd = (type == R_IN) ? 0 : 1;
   /* 2>file は標準エラーのつなぎ替えである。kernel21 の spawn2 が
    * これを受ける (docs/stage016-os.md 10.5) */
-  if (fd == 2 && (type == R_OUT || type == R_APP)) addrd(R_ERR, 2, tok);
+  if (fd == 2 && type == R_OUT) addrd(R_ERR, 2, tok);
+  else if (fd == 2 && type == R_APP) addrd(R_ERRAPP, 2, tok);
   else addrd(type, fd, tok);
   lex();
   *rn = *rn + 1;
@@ -846,9 +876,10 @@ static int p_command(void) {
     n = newnode(N_GROUP);
     nd[n].a = p_list();
     expect("}");
-    rn = 0;
-    while (p_redir(&rn)) ;
-    nd[n].rn = rn;
+    /* 本体のリダイレクトが先に表へ積まれるので，r0 は本体を読んだ後で
+     * 決める (sh5 は newnode の時の r0 のままで，本体の最初のリダイレクト
+     * を群のものとして当てていた) */
+    trailrd(n);
     return n;
   }
   if (toktype == T_LP) {
@@ -858,6 +889,7 @@ static int p_command(void) {
     nd[n].a = p_list();
     if (toktype != T_RP) syerr(")");
     lex();
+    trailrd(n);
     return n;
   }
   /* 関数定義か? name () { ... } */
@@ -1027,43 +1059,93 @@ static char *slurpfile(char *path, int strip) {
   return out;
 }
 
-/* 出力の行き先。**カーネルに dup2 が無い**ので，fd を差し替える代わりに
- * 「いまの出力先のファイル名」を保持する。
+/* 入出力の行き先。**カーネルに dup2 が無い**ので，fd を差し替える代わりに
+ * 「いまの行き先」を保持する。
  *
- * 外部コマンドは spawn(path, argv, in, out) がファイル名を受けるので
- * そのまま渡せる (docs/stage013-tools.md 3.2)。組込みは outs() を通して
- * 書き，ここを見て振り分ける。 */
-static char *curout;            /* 0 なら標準出力 */
-static int curapp;              /* 1 なら追記 */
+ * 外部コマンドは spawnf(path, argv, in, out, err, envp, flags) がファイル名
+ * を受けるのでそのまま渡せる。組込みは outs()・errs() を通して書き，ここを
+ * 見て振り分ける。
+ *
+ * 標準出力と標準エラーの行き先は，つなぎ替えた先の名前か，シェル自身の
+ * fd 1・fd 2 (継いだもの) のどちらかである (sh6。11.5)。`2>&1` は標準
+ * エラーを標準出力と同じ先にし，`>&2` はその逆である。
+ *
+ * **つなぎ替えた先は，つなぎ替えた時に作るか切り詰めておき，その後は
+ * 追記だけで書く。** 外部コマンドにも追記 (SPAWN_OAPP・SPAWN_EAPP) で渡す。
+ * sh5 は「最初に書いた者が切り詰める」としていたので，`{ cmd; echo; } > f`
+ * のように外部コマンドが先に書くと組込みが切り詰め直し，`: > f` では
+ * ファイルが作られなかった。同じ名前を out と err に渡しても，書くたびに
+ * 終わりへ足すので混ざらない (> f 2>&1) */
+static char *curout;            /* 0 なら curofd (継いだ fd) */
+static int curofd = 1;          /* curout が 0 のとき，1 か 2 */
 static char *curin;             /* 0 なら標準入力 */
 /* 組込みの誤り出力の行き先。**外部コマンドは spawn2 が受けるが，
  * 組込みは自分で振り分けないと 2>/dev/null が有効にならない** (実際に
  * cat の「開けない」が漏れた) */
-static char *curerr;
+static char *curerr;            /* 0 なら curefd (継いだ fd) */
+static int curefd = 2;          /* curerr が 0 のとき，1 か 2 */
 
-/* 組込みの出力。curout が立っていればそこへ足す */
-static void outs(char *s) {
-  int fd;
-  int n;
-  if (curout == 0) { fputs(s, stdout); return; }
-  fd = open(curout, O_WRONLY | O_CREAT | (curapp ? 0 : O_TRUNC), 0666);
-  if (fd < 0) return;
-  if (curapp) lseek(fd, 0, 2);
-  n = (int)strlen(s);
-  write(fd, s, (size_t)n);
-  close(fd);
-  curapp = 1;                   /* 同じ実行の続きは足していく */
+/* 行き先の退避と復元。リダイレクトは付いた命令の間だけ有効である */
+struct iost {
+  char *in;
+  char *out;
+  int ofd;
+  char *err;
+  int efd;
+};
+
+static void iosave(struct iost *t) {
+  t->in = curin; t->out = curout; t->ofd = curofd;
+  t->err = curerr; t->efd = curefd;
 }
 
-/* 組込みの誤り出力。curerr が立っていればそこへ足す */
-static void errs(char *s) {
+static void iorestore(struct iost *t) {
+  curin = t->in; curout = t->out; curofd = t->ofd;
+  curerr = t->err; curefd = t->efd;
+}
+
+/* つなぎ替えの先を作る (app が 0 なら切り詰める)。作れなければ -1 */
+static int prepout(char *name, int app) {
   int fd;
-  if (curerr == 0) { fputs(s, stderr); return; }
-  fd = open(curerr, O_WRONLY | O_CREAT, 0666);
+  fd = open(name, O_WRONLY | O_CREAT | (app ? 0 : O_TRUNC), 0666);
+  if (fd < 0) return -1;
+  close(fd);
+  return 0;
+}
+
+/* 名前のファイルの終わりへ n バイト足す */
+static void appendto(char *name, char *s, int n) {
+  int fd;
+  fd = open(name, O_WRONLY | O_CREAT, 0666);
   if (fd < 0) return;
   lseek(fd, 0, 2);
-  write(fd, s, strlen(s));
+  write(fd, s, (size_t)n);
   close(fd);
+}
+
+/* シェル自身の fd 1・fd 2 へ書く。fd 2 へ書く前に標準出力を流しておく
+ * (同じ先を指していると順序が入れ替わる) */
+static void tofd(int fd, char *s, int n) {
+  if (fd == 1) { fwrite(s, 1, (size_t)n, stdout); return; }
+  fflush(stdout);
+  fwrite(s, 1, (size_t)n, stderr);
+}
+
+/* 組込みの出力 (長さつき) */
+static void outsn(char *s, int n) {
+  if (curout == 0) tofd(curofd, s, n);
+  else appendto(curout, s, n);
+}
+
+/* 組込みの出力 */
+static void outs(char *s) {
+  outsn(s, (int)strlen(s));
+}
+
+/* 組込みの誤り出力 */
+static void errs(char *s) {
+  if (curerr == 0) tofd(curefd, s, (int)strlen(s));
+  else appendto(curerr, s, (int)strlen(s));
 }
 
 /* コマンド置換: 中身を一時ファイルへ流して読み戻す (9.3)。
@@ -1080,8 +1162,7 @@ static char *cmdsub(char *body) {
   char sqf[NBUF];
   char *sav[NARG];
   char *res;
-  char *so;
-  int sa;
+  struct iost io;
   int sl;
   int sac;
   int i;
@@ -1093,10 +1174,11 @@ static char *cmdsub(char *body) {
   for (i = 0; i < sac && i < NARG; i = i + 1) sav[i] = argv_[i];
 
   tmpname(tn);
-  so = curout; sa = curapp;
-  curout = sdup0(tn); curapp = 0;
+  iosave(&io);
+  prepout(tn, 0);
+  curout = sdup0(tn);
   runstr(body);
-  curout = so; curapp = sa;
+  iorestore(&io);
   res = slurpfile(tn, 1);
   unlink(tn);
 
@@ -1938,7 +2020,68 @@ static int builtin(int ac, char **av, int *st) {
 
 /* ---- 実行 ---- */
 
-static int runcmd(char *in, char *out, int app, char *err, int errdup);
+static int runcmd(void);
+
+/* リダイレクト表の [r0, r0+rn) を左から順に，いまの行き先 (curin・curout・
+ * curerr) へ当てる。呼び手は前もって iosave で退避し，命令が終われば
+ * iorestore で戻す。つなぎ替えの先を作れなければ誤りを出して -1 を返す
+ * (命令は走らせない)。
+ *
+ * fd 0・1・2 以外へのつなぎ替え (3>file など) は受け付けて捨てる */
+static int applyrd(int r0, int rn) {
+  int i;
+  for (i = 0; i < rn; i = i + 1) {
+    struct rdir *r;
+    char *w;
+    r = &rdt[r0 + i];
+    if (r->type == R_IN) {
+      if (r->fd == 0) curin = expandone(r->word);
+    } else if (r->type == R_OUT || r->type == R_APP
+               || r->type == R_ERR || r->type == R_ERRAPP) {
+      int fd;
+      fd = (r->type == R_ERR || r->type == R_ERRAPP) ? 2 : r->fd;
+      if (fd != 1 && fd != 2) continue;
+      w = expandone(r->word);
+      if (prepout(w, r->type == R_APP || r->type == R_ERRAPP) < 0) {
+        errs("sh6: cannot create ");
+        errs(w);
+        errs("\n");
+        return -1;
+      }
+      if (fd == 1) curout = w;
+      else curerr = w;
+    } else if (r->type == R_DUP) {
+      /* N>&M。標準出力と標準エラーの間の複製だけを受ける。複製した側は
+       * 相手の「いまの行き先」を写す (後から相手を替えても動かない) */
+      if (r->fd == 2 && strcmp(r->word, "1") == 0) {
+        curerr = curout;
+        curefd = curofd;
+      } else if (r->fd == 1 && strcmp(r->word, "2") == 0) {
+        curout = curerr;
+        curofd = curefd;
+      }
+    } else if (r->type == R_HERE) {
+      /* here-doc は一時ファイルへ落として < と同じにする */
+      char tn[64];
+      int fd;
+      char *body;
+      tmpname(tn);
+      /* 終端子が引用されていなければ本文の $ を展開する (POSIX)。
+       * configure の config.mak / config.h はこれで組み立てられる */
+      noquote = 1;
+      expand1(r->word);
+      noquote = 0;
+      body = sdup(ebuf, elen);
+      fd = open(tn, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+      if (fd >= 0) {
+        write(fd, body, strlen(body));
+        close(fd);
+      }
+      curin = sdup0(tn);
+    }
+  }
+  return 0;
+}
 
 /* 特殊組込み (POSIX 2.14) か。前に置いた代入が恒久になる */
 static int isspecial(char *c) {
@@ -1955,11 +2098,7 @@ static int isspecial(char *c) {
 static int runsimple(int n) {
   int i;
   int st;
-  char *in;
-  char *out;
-  int app;
-  int errdup;
-  char *err;
+  struct iost io;
   int nassign;
   char *aw[NASG];               /* 代入の語 (NAME=値 の値はまだ展開しない) */
   char *an[NASG];
@@ -1994,48 +2133,11 @@ static int runsimple(int n) {
     addarg(w);
   }
 
-  /* リダイレクトを解決する */
-  in = 0; out = 0; app = 0; errdup = 0; err = 0;
-  for (i = 0; i < nd[n].rn; i = i + 1) {
-    struct rdir *r;
-    r = &rdt[nd[n].r0 + i];
-    if (r->type == R_IN) in = expandone(r->word);
-    else if (r->type == R_OUT) { out = expandone(r->word); app = 0; }
-    else if (r->type == R_APP) { out = expandone(r->word); app = 1; }
-    else if (r->type == R_DUP) {
-      /* 2>&1 —— 「fd 2 を fd 1 と同じ先へ」。
-       *
-       * **カーネルは fd 2 のつなぎ替えを持たない** (spawn が受けるのは
-       * in と out の 2 つだけ。docs/stage013-tools.md 3.2)。組込みの
-       * 出力は outs() を通るのでここで揃えられるが，外部コマンドの
-       * 標準エラーは端末へ出たままになる。
-       *
-       * configure は cc_msg.txt に警告を溜めて grep するので，この差は
-       * 「警告が見つからない = その選択肢を有効にする」方向に作用する。
-       * 停まらないが結果は変わりうる。塞ぐには spawn の記録を 1 語
-       * 伸ばす (err の欄を足す) 必要があり，第 4 部の 3 の課題とする */
-      errdup = 1;
-    }
-    else if (r->type == R_ERR) { err = expandone(r->word); }
-    else if (r->type == R_HERE) {
-      /* here-doc は一時ファイルへ落として < と同じにする */
-      char tn[64];
-      int fd;
-      char *body;
-      tmpname(tn);
-      /* 終端子が引用されていなければ本文の $ を展開する (POSIX)。
-       * configure の config.mak / config.h はこれで組み立てられる */
-      noquote = 1;
-      expand1(r->word);
-      noquote = 0;
-      body = sdup(ebuf, elen);
-      fd = open(tn, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-      if (fd >= 0) {
-        write(fd, body, strlen(body));
-        close(fd);
-      }
-      in = sdup0(tn);
-    }
+  /* リダイレクトを当てる。命令が終われば戻す */
+  iosave(&io);
+  if (applyrd(nd[n].r0, nd[n].rn) < 0) {
+    iorestore(&io);
+    return 1;
   }
 
   for (i = 0; i < nassign; i = i + 1) av_[i] = expandone(aw[i]);
@@ -2043,8 +2145,10 @@ static int runsimple(int n) {
   /* 代入だけの行と特殊組込みの前の代入は恒久である */
   if (argc_ == 0 || isspecial(argv_[0])) {
     for (i = 0; i < nassign; i = i + 1) vset(an[i], av_[i]);
-    if (argc_ == 0) return 0;                   /* 代入だけ */
-    return runcmd(in, out, app, err, errdup);
+    st = 0;
+    if (argc_ != 0) st = runcmd();              /* 代入だけなら 0 */
+    iorestore(&io);
+    return st;
   }
 
   /* それ以外では，そのコマンドの間だけ値を入れて輸出する */
@@ -2057,21 +2161,19 @@ static int runsimple(int n) {
     vset(an[i], av_[i]);
     vfind(an[i])->exp = 1;
   }
-  st = runcmd(in, out, app, err, errdup);
+  st = runcmd();
   for (i = nassign - 1; i >= 0; i = i - 1)
     vrestore(an[i], aex[i], aold[i], aexp[i]);
+  iorestore(&io);
   return st;
 }
 
-/* 展開とリダイレクトの解決を済ませた簡単コマンドを走らせる。
- * 語は argv_[0..argc_) にある */
-static int runcmd(char *in, char *out, int app, char *err, int errdup) {
+/* 展開とリダイレクトの適用を済ませた簡単コマンドを走らせる。
+ * 語は argv_[0..argc_) にあり，行き先は curin・curout・curerr にある */
+static int runcmd(void) {
   int st;
   int k;
-  char *sin;
-  char *sout;
-  int sapp;
-  char *serr;
+  int fl;
 
   /* 関数か? */
   for (k = 0; k < nfun; k = k + 1) {
@@ -2101,31 +2203,25 @@ static int runcmd(char *in, char *out, int app, char *err, int errdup) {
   }
 
   /* 組込みか，あるいは組込みとして持っている道具か。
-   * リダイレクトは curout / curin を差し替えて適用する */
-  sin = curin; sout = curout; sapp = curapp; serr = curerr;
-  if (in) curin = in;
-  if (out) { curout = out; curapp = app; }
-  if (err) curerr = err;
-  else if (errdup && out) curerr = out;
-  if (builtin(argc_, argv_, &st) || tool(argc_, argv_, &st)) {
-    curin = sin; curout = sout; curapp = sapp; curerr = serr;
-    return st;
-  }
-  curin = sin; curout = sout; curapp = sapp; curerr = serr;
+   * 行き先は outs()・errs() が curout・curerr を見て振り分ける */
+  if (builtin(argc_, argv_, &st) || tool(argc_, argv_, &st)) return st;
 
-  /* 外部コマンド。spawn がファイル名で入出力を受ける */
+  /* 外部コマンド。spawnf がファイル名で入出力を受ける。つなぎ替えた
+   * 先は作ってあるので追記で渡す。継いだ fd を入れ替えている (>&2 や
+   * 2>&1) ときは SPAWN_O2・SPAWN_E1 で伝える (11.5) */
   argv_[argc_] = 0;
-  if (in == 0) in = curin;
-  if (out == 0 && curout != 0) { out = curout; app = curapp; }
+  fl = 0;
+  if (curout != 0) fl = fl | SPAWN_OAPP;
+  else if (curofd == 2) fl = fl | SPAWN_O2;
+  if (curerr != 0) fl = fl | SPAWN_EAPP;
+  else if (curefd == 1) fl = fl | SPAWN_E1;
   /* 組込みは stdio を通って出るが，外部コマンドは fd 1 へ直に出る。
    * 流しておかないと順序が入れ替わる */
   fflush(stdout);
-  /* 2>&1 は「標準エラーを標準出力と同じ先へ」。out が決まっていれば
-   * それを err にも渡す */
-  if (errdup && err == 0) err = out;
-  /* 輸出された変数だけを環境として渡す (11.3)。spawne は envp が 0 なら
+  fflush(stderr);
+  /* 輸出された変数だけを環境として渡す (11.3)。spawnf は envp が 0 なら
    * environ を渡すので，空の環境でも 0 ではなく {0} を渡す */
-  st = spawne(argv_[0], argv_, in, out, err, buildenv());
+  st = spawnf(argv_[0], argv_, curin, curout, curerr, buildenv(), fl);
   if (st < 0) {
     errs(argv_[0]);
     errs(": not found\n");
@@ -2137,15 +2233,15 @@ static int runcmd(char *in, char *out, int app, char *err, int errdup) {
 /* パイプ: 左を一時ファイルへ流し切ってから右を走らせる (9.3) */
 static int runpipe(int n) {
   char tn[64];
-  char *so;
+  struct iost io;
   char *si;
-  int sa;
   int st;
   tmpname(tn);
-  so = curout; sa = curapp;
-  curout = sdup0(tn); curapp = 0;
+  iosave(&io);
+  prepout(tn, 0);
+  curout = sdup0(tn);
   runtree(nd[n].a);
-  curout = so; curapp = sa;
+  iorestore(&io);
   si = curin;
   curin = sdup0(tn);
   st = runtree(nd[n].b);
@@ -2256,28 +2352,22 @@ static int runtree(int n) {
   }
 }
 
-/* 節のリダイレクトを curin / curout へ移してから中を走らせる。
+/* 節のリダイレクトを行き先へ当ててから中を走らせる。
  * 走らせている間だけ有効である */
 static int runrd(int n) {
-  char *sin;
-  char *sout;
-  int sapp;
-  int i;
+  struct iost io;
   int st;
   int rn;
-  sin = curin; sout = curout; sapp = curapp;
+  iosave(&io);
+  if (applyrd(nd[n].r0, nd[n].rn) < 0) {
+    iorestore(&io);
+    return 1;
+  }
   rn = nd[n].rn;
   nd[n].rn = 0;                 /* 中で runtree を呼ぶので一度外す */
-  for (i = 0; i < rn; i = i + 1) {
-    struct rdir *r;
-    r = &rdt[nd[n].r0 + i];
-    if (r->type == R_IN) curin = expandone(r->word);
-    else if (r->type == R_OUT) { curout = expandone(r->word); curapp = 0; }
-    else if (r->type == R_APP) { curout = expandone(r->word); curapp = 1; }
-  }
   st = runtree(n);
   nd[n].rn = rn;
-  curin = sin; curout = sout; curapp = sapp;
+  iorestore(&io);
   return st;
 }
 
@@ -2463,17 +2553,7 @@ static char *readall(char *path, int *np) {
 
 /* 中身をいまの出力先へ流す */
 static void emit(char *s, int n) {
-  int fd;
-  if (curout == 0) {
-    fwrite(s, 1, (size_t)n, stdout);
-    return;
-  }
-  fd = open(curout, O_WRONLY | O_CREAT | (curapp ? 0 : O_TRUNC), 0666);
-  if (fd < 0) return;
-  if (curapp) lseek(fd, 0, 2);
-  write(fd, s, (size_t)n);
-  close(fd);
-  curapp = 1;
+  outsn(s, n);
 }
 
 static int t_cat(int ac, char **av) {
