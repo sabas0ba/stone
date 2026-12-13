@@ -48,7 +48,8 @@ void *sbrk(int n);
 int spawn(char *path, char **argv, char *in, char *out);
 
 /* spawn に標準エラーの行き先を足したもの (第 18 世代)。
- * err が NULL なら親と同じ先を継ぐ (= 端末) */
+ * err が NULL なら親と同じ先を継ぐ (kernel31 以前は端末，kernel32 は
+ * 親の fd 2) */
 int spawn2(char *path, char **argv, char *in, char *out, char *err);
 
 /* spawn2 に子の環境 envp ("名前=値" の NULL 終端の表) を足したもの
@@ -57,13 +58,34 @@ int spawn2(char *path, char **argv, char *in, char *out, char *err);
 int spawne(char *path, char **argv, char *in, char *out, char *err,
            char **envp);
 
-/* 走行の番号 (第 20 世代)。
+/* spawne に flags を足したもの (第 28 世代。kernel32 の spawn4)。
+ * flags は次の和である。kernel32 は子の fd 0〜2 を親と同じ「開いた
+ * ファイルの記述」で継ぐので，継いだ出力へ子が書くと親の位置も進む。
  *
- * **我々に番号は無い。** カーネルに getpid の syscall が無く，走行は
- * 逐次なので区別する相手も居ない。tcc の tcov.c は一時ファイルの名前を
- * 他の走行とぶつけないために使うが，ぶつかる相手が居ない。
- * 常に 1 を返す。**0 を返さない**のは，0 を「番号が無い」の意味に
- * 使う書き方があるためである */
+ *   SPAWN_OAPP  out を追記で開く。切り詰めず，書くたびに終わりへ足す
+ *               (O_APPEND と同じ。sh の >>)
+ *   SPAWN_EAPP  err を同じく追記で開く (2>>)
+ *   SPAWN_E1    err が NULL のとき，子の fd 2 を親の fd 1 にする (2>&1)
+ *   SPAWN_O2    out が NULL のとき，子の fd 1 を親の fd 2 にする (>&2)
+ *
+ * flags が 0 なら spawne と同じである。spawn4 を持たないカーネル
+ * (kernel31 以前) の上では，flags が 0 のときに限り spawne で起動し直す
+ * (0 でなければ ENOSYS) */
+#define SPAWN_OAPP 1
+#define SPAWN_EAPP 2
+#define SPAWN_E1   4
+#define SPAWN_O2   8
+int spawnf(char *path, char **argv, char *in, char *out, char *err,
+           char **envp, int flags);
+
+/* 走行の番号 (第 20 世代。第 28 世代でカーネルに訊くようにした)。
+ *
+ * kernel32 の getpid (172) は，最初のプロセスを 1 とし，spawn のたびに
+ * 1 ずつ増やした番号を返す。番号を使い回さないので，入れ子のシェルが
+ * $$ で作る一時ファイルの名前はぶつからない。
+ * getpid を持たないカーネルの上では第 27 世代までと同じく 1 を返す。
+ * **0 を返さない**のは，0 を「番号が無い」の意味に使う書き方がある
+ * ためである */
 int getpid(void);
 
 /* 実行時の上限を訊く (第 25 世代。docs/stage017-gcc.md 8.9)。

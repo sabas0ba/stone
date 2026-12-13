@@ -1,4 +1,4 @@
-/* env.c --- 環境変数 (第 27 世代。docs/stage019-linux.md 10.5)
+/* env.c --- 環境変数 (第 27 世代。docs/stage019-linux.md 10.5) と spawnf (第 28 世代)
  *
  * kernel31 は子のスタックに [argc][argv...][0][envp...][0] を置き，
  * getenvp (505) でその envp の番地を返す。前置部は argc と argv しか
@@ -24,6 +24,7 @@ int sys_ecall(int n, int a, int b, int c);
 #define SYS_SPAWN2  501
 #define SYS_SPAWN3  504
 #define SYS_GETENVP 505
+#define SYS_SPAWN4  506
 
 static char *env_empty[1] = { 0 };
 static char **env_cur;          /* 0 ならまだ取り込んでいない */
@@ -166,6 +167,29 @@ int spawne(char *path, char **argv, char *in, char *out, char *err,
   sa[5] = (char *)envp;
   r = sys_ecall(SYS_SPAWN3, (int)sa, 0, 0);
   if (r == -ENOSYS) r = sys_ecall(SYS_SPAWN2, (int)sa, 0, 0);
+  if (r < 0 && r > -4096) {
+    errno = -r;
+    return -1;
+  }
+  return r;
+}
+
+/* spawne に flags を足したもの (第 28 世代。kernel32 の spawn4)。
+ * 意味は unistd.h の註 */
+int spawnf(char *path, char **argv, char *in, char *out, char *err,
+           char **envp, int flags) {
+  char *sa[7];
+  int r;
+  if (envp == 0) envp = environ;
+  sa[0] = path;
+  sa[1] = (char *)argv;
+  sa[2] = in;
+  sa[3] = out;
+  sa[4] = err;
+  sa[5] = (char *)envp;
+  sa[6] = (char *)flags;
+  r = sys_ecall(SYS_SPAWN4, (int)sa, 0, 0);
+  if (r == -ENOSYS && flags == 0) return spawne(path, argv, in, out, err, envp);
   if (r < 0 && r > -4096) {
     errno = -r;
     return -1;

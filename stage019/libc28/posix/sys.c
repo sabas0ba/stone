@@ -43,6 +43,7 @@ int sys_ecall(int n, int a, int b, int c);
 #define SYS_STATAT   79         /* 第 19 世代 (docs/stage017-cc.md 11.5) */
 #define SYS_STATAT2  502        /* 第 24 世代 (docs/stage017-gcc.md 8.5) */
 #define SYS_TIMES    153        /* 第 25 世代 (docs/stage017-gcc.md 8.9) */
+#define SYS_GETPID   172        /* 第 28 世代 (kernel32。docs/stage019-linux.md 11.5) */
 
 int errno;
 
@@ -200,8 +201,13 @@ int fcntl(int fd, int cmd, ...) {
   return -1;
 }
 
+/* kernel32 の getpid (172) を訊く。持たないカーネルは ENOSYS を返すので，
+ * 第 27 世代までと同じ 1 にする */
 int getpid(void) {
-  return 1;
+  int r;
+  r = sys_ecall(SYS_GETPID, 0, 0, 0);
+  if (r <= 0) return 1;
+  return r;
 }
 
 int spawn2(char *path, char **argv, char *in, char *out, char *err) {
