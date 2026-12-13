@@ -17,7 +17,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 HOSTCC=${HOSTCC:-gcc}
 t=tests/stage019/sh
-scripts="c env out"
+scripts="c env out recipe"
 
 die() { echo "sh6.sh: $*" >&2; exit 1; }
 

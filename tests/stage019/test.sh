@@ -38,6 +38,10 @@
 #  14. リダイレクトと出力の受け渡し (子と孫への出力の継承・>>・2>&1・>&2・群・
 #      命令置換) が dash と同じであること。stone の上では kernel32 の開いた
 #      ファイルの記述の表と spawn4 を経る (同 11.5 節)
+#  15. レシピと scripts/*.sh が使う構文 ($$・trap・kill・set -e・return・.・
+#      exec・( ) の分離・printf・cmp・getconf・${x+}/${x-} 等・here-doc) が
+#      dash と同じであり，引数・語・関数・変数が固定の表の上限を超えても
+#      動くこと (同 11.7 節)
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -244,18 +248,19 @@ done
 [ "$(cat "$out/mk/uptodate2.out")" = "mk: Nothing to be done for 'all'." ]
 report $? "stone: 2 度目は何も作らない (時刻で古さを判定する)"
 
-section "sh6: -c・環境・出力の受け渡し (docs/stage019-linux.md 11 章)"
+section "sh6: -c・環境・出力の受け渡し・レシピの構文 (docs/stage019-linux.md 11 章)"
 
 # 期待はホストの dash で作った (tools/sh6.sh の頭の註)
 sh tools/sh6.sh host > /dev/null 2>&1
 report $? "host: sh6 をホストの cc で組む"
 sh tools/sh6.sh check-host "$out/sh-host" > /dev/null 2>&1
 sh tools/sh6.sh stone "$out/sh" > "$out/sh.log" 2>&1
-for n in c env out; do
+for n in c env out recipe; do
     case "$n" in
     c) what="-c 文字列 [名前 [引数]] と終了状態" ;;
     env) what="export・unset・前置の代入と，子と孫への環境の受け渡し" ;;
     out) what="リダイレクトと，子と孫への出力の受け渡し (kernel32・libc28)" ;;
+    recipe) what="レシピの構文 (trap・kill・\$\$・set -e・( )・printf・cmp ほか) と伸びる表" ;;
     esac
     cmp -s "tests/stage019/sh/$n.expect" "$out/sh-host/$n.out"
     report $? "host: $n.sh ($what) が dash と同じ出力を出す"
