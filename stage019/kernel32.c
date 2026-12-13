@@ -1,4 +1,41 @@
-/* kernel31.c --- 簡易 OS のカーネル (Stage 19 の世代)
+/* kernel32.c --- 簡易 OS のカーネル (Stage 19 の世代)
+ *
+ * kernel31 の写しに **標準入出力の位置の共有** と，spawn の **追記と
+ * 複製** を入れたものである (docs/stage019-linux.md 11.5)。
+ *
+ * ---- 何を直したか ----
+ *
+ * kernel31 までは fd 0〜2 の結び先と位置をプロセスごとに持ち，spawn は
+ * 親の値を子へ写し，子が終わると親の値を spawn の前へ戻していた。子が
+ * 継いだ出力へ書いても**親の位置は進まない**ので，親が後で書くと子の
+ * 書いた分を上書きした。Unix では親子が「開いたファイルの記述」を共有し，
+ * 位置も共有する。
+ *
+ * kernel32 は fd 0〜2 を**記述の表** (odent・odpos) の番号で持つ。spawn で
+ * 引き継いだ fd は親と同じ記述を指すので，子が書けば親の位置も進む。
+ * つなぎ替えた fd には新しい記述を積み，子が終わると積んだ分を下ろす
+ * (spawn の入れ子と同じ順で積んで下ろすので，参照の数を数えなくてよい)。
+ * fd 2 は spawn (500) と，err が 0 の spawn2・spawn3 でも親から継ぐ
+ * (kernel31 は端末に戻していた)。
+ *
+ *   spawn4 (506)  spawn3 の記録 {path, argv, in, out, err, envp} に flags を
+ *                 足した 7 語を受ける。flags は次の和である
+ *                   1  out を追記で開く。切り詰めず，書くたびに終わりへ
+ *                      足す (O_APPEND と同じ。sh の >>)
+ *                   2  err を同じく追記で開く (2>>)
+ *                   4  err が 0 のとき，子の fd 2 を親の fd 1 と同じ記述に
+ *                      する (継いだ標準出力への 2>&1)
+ *                   8  out が 0 のとき，子の fd 1 を親の fd 2 と同じ記述に
+ *                      する (継いだ標準エラーへの >&2)
+ *                 名前で結ぶ 2>&1 は，シェルが同じ名前を out と err の両方に
+ *                 追記で渡せば足りる (書くたびに終わりへ足すので混ざらない)
+ *   getpid (172)  走っているプロセスの番号を返す。最初のプロセスが 1 で，
+ *                 spawn のたびに 1 ずつ増やした番号を子に付ける (Linux と
+ *                 同じ番号の syscall。番号を使い回さない)
+ *
+ * 以下は kernel31 の説明である。
+ *
+ * ---- kernel31 ----
  *
  * kernel30 の写しに **環境変数** を入れたものである
  * (docs/stage019-linux.md 10.5)。
@@ -471,6 +508,14 @@ int urun(void);
  * 受ける。getenvp は走っているプロセスが受け取った envp の番地を返す */
 #define SYS_SPAWN3    504
 #define SYS_GETENVP   505
+/* kernel32 で足した。spawn4 は spawn3 の記録に flags を 1 語足した 7 語を
+ * 受ける。getpid は Linux と同じ番号である */
+#define SYS_SPAWN4    506
+#define SYS_GETPID    172
+#define SP_OAPP  1                      /* out を追記で開く */
+#define SP_EAPP  2                      /* err を追記で開く */
+#define SP_E1    4                      /* err が 0 なら fd 2 を親の fd 1 に */
+#define SP_O2    8                      /* out が 0 なら fd 1 を親の fd 2 に */
 /* 第 27 世代で足した。Linux と同じ番号・同じ形 (struct tms の 4 語を
  * 書き，起動からの tick を返す) */
 #define SYS_TIMES     153
@@ -515,14 +560,21 @@ int fdent[16];                  /* fd -> 表の項目番号 (-1 = 未使用)。N
 int fdpos[16];                  /* fd -> 読み書き位置 */
 unsigned ubrk;                  /* ユーザの break */
 
-/* fd 0 / fd 1 の結び先 (-1 = UART，それ以外 = sfs の項目番号) */
-int fd0ent;
-int fd0pos;
-int fd1ent;
-int fd1pos;
-/* fd 2 のつなぎ先 (-1 = UART)。第 4 部の 2 で足した */
-int fd2ent;
-int fd2pos;
+/* 開いたファイルの記述 (kernel32)。fd 0〜2 はここの番号を指す。
+ * odent は sfs の項目番号，odpos は読み書き位置。spawn がつなぎ替えた
+ * fd のために積み，子が終わると下ろす。1 段で積むのは 3 つまでなので，
+ * 3 * MAXDEP 個で足りる (深さ 0 の fd は端末で，記述を使わない) */
+#define NOD 24
+int odent[24];
+int odpos[24];
+int odapp[24];                  /* 1 なら書くたびに終わりへ足す (追記) */
+int odtop;                      /* 使っている記述の数 */
+/* fd 0〜2 が指す記述の番号 (-1 = UART) */
+int sfd[3];
+/* プロセスの番号 (kernel32)。pidof[d] は深さ d のプロセスの番号，
+ * pidlast は最後に付けた番号 */
+int pidof[9];                   /* MAXDEP + 1 段 */
+int pidlast;
 
 /* spawn の入れ子。sbase[d] は深さ d の親の退避レコードの先頭 */
 int depth;
@@ -940,18 +992,19 @@ int sfswrite(int ei, int pos, unsigned buf, int n) {
 int sys_write(int fd, unsigned buf, int n) {
   int i;
   int w;
+  int d;
   if (n < 0) return 0 - EINVAL;
-  if (fd == 1 && fd1ent >= 0) {
-    w = sfswrite(fd1ent, fd1pos, buf, n);
-    if (w < 0) return w;                /* 領域不足。位置は進めない */
-    fd1pos = fd1pos + w;
-    return w;
-  }
-  if (fd == 2 && fd2ent >= 0) {
-    w = sfswrite(fd2ent, fd2pos, buf, n);
-    if (w < 0) return w;
-    fd2pos = fd2pos + w;
-    return w;
+  /* fd 1・2 は記述の表を引く (kernel32)。位置は記述に持つので，同じ
+   * 記述を指す親子と 2>&1 の相手も同じだけ進む */
+  if (fd == 1 || fd == 2) {
+    d = sfd[fd];
+    if (d >= 0) {
+      if (odapp[d]) odpos[d] = (int)ld4(ent(odent[d]) + E_LEN);
+      w = sfswrite(odent[d], odpos[d], buf, n);
+      if (w < 0) return w;              /* 領域不足。位置は進めない */
+      odpos[d] = odpos[d] + w;
+      return w;
+    }
   }
   if (fd == 1 || fd == 2) {
     for (i = 0; i < n; i++) putc(*(char *)(buf + i) & 255);
@@ -984,9 +1037,9 @@ int sys_read(int fd, unsigned buf, int n) {
   int c;
   if (n < 0) return 0 - EINVAL;
   if (fd == 0) {
-    if (fd0ent >= 0) {
-      n = sfsread(fd0ent, fd0pos, buf, n);
-      fd0pos = fd0pos + n;
+    if (sfd[0] >= 0) {
+      n = sfsread(odent[sfd[0]], odpos[sfd[0]], buf, n);
+      odpos[sfd[0]] = odpos[sfd[0]] + n;
       return n;
     }
     /* UART: 最初の 1 バイトは届くまで待ち，あとは届いている分だけ返す
@@ -1184,7 +1237,9 @@ int sys_getcwd(unsigned buf, int size) {
 int inuse(int i) {
   int k;
   for (k = 3; k < NFD; k++) if (fdent[k] == i) return 1;
-  if (fd0ent == i || fd1ent == i) return 1;
+  /* 標準入出力の記述は，親が退避しているものも含めて使用中である
+   * (kernel32。kernel31 は走っているプロセスの fd 0・1 だけを見ていた) */
+  for (k = 0; k < odtop; k++) if (odent[k] == i) return 1;
   return 0;
 }
 
@@ -1473,12 +1528,44 @@ int copyenv(unsigned envp, int n) {
 
 /* 親のイメージを退避して子を配置する。返り値は 0 か -errno。
  * 退避レコードの配置 (バイト): +0 tf 33 語, +132 fdent 16 語,
- * +196 fdpos 16 語, +260 つなぎ替え 4 語, +276 ubrk/sp/imgsz/stksz の 4 語,
- * +292 cwd 1 語 (第 2 部), +296 fd2ent, +300 fd2pos (第 4 部の 2),
+ * +196 fdpos 16 語, +260 標準入出力 4 語 (kernel32 では fd 0〜2 の記述の
+ * 番号と odtop), +276 ubrk/sp/imgsz/stksz の 4 語, +292 cwd 1 語 (第 2 部),
+ * +296 と +300 は空き (kernel31 までの fd2ent・fd2pos),
  * +304 からイメージ [UBASE, ubrk) とフレームスタック [sp, USP) の複写 */
 /* 記録の語数を表す。0 は spawn (500) の 4 語，1 は spawn2 (501) の
- * 5 語 (err つき)，2 は spawn3 (504) の 6 語 (err と envp つき) である */
+ * 5 語 (err つき)，2 は spawn3 (504) の 6 語 (err と envp つき)，
+ * 3 は spawn4 (506) の 7 語 (err と envp と flags つき) である */
 static int spawnerr;
+
+/* つなぎ替えの名前 nm を出力として開き，項目番号を返す。追記でなければ
+ * 切り詰める。位置は *pos に返す (追記なら終わり，そうでなければ 0) */
+static int openout(char *nm, int app, int *pos) {
+  int e;
+  e = sfsfind(nm);
+  if (e < 0) {
+    e = sfsnew(nm);
+    if (e < 0) return 0 - ENOMEM;
+    *pos = 0;
+    return e;
+  }
+  if (app) {
+    *pos = (int)ld4(ent(e) + E_LEN);
+    return e;
+  }
+  st4(ent(e) + E_LEN, 0);                       /* 切詰め */
+  touchent(e);
+  *pos = 0;
+  return e;
+}
+
+/* 記述を 1 つ積んで番号を返す */
+static int odpush(int e, int pos, int app) {
+  odent[odtop] = e;
+  odpos[odtop] = pos;
+  odapp[odtop] = app;
+  odtop = odtop + 1;
+  return odtop - 1;
+}
 
 int sys_spawn(unsigned sa) {
   unsigned *tf;
@@ -1488,9 +1575,15 @@ int sys_spawn(unsigned sa) {
   unsigned p;
   int ci;
   int ie;
-  int ipos;
   int oe;
   int opos;
+  int ee;
+  int epos;
+  int fl;
+  int sf0;
+  int sf1;
+  int sf2;
+  int ot;
   int i;
   int n;
   unsigned b;
@@ -1517,6 +1610,10 @@ int sys_spawn(unsigned sa) {
   stksz = USP - psp;
   /* 引き算の向きに注意 (第 29 世代)。左辺を足し上げると 32 bit を回り込む */
   if (imgsz + stksz + 304 > SAVETOP - savecur) return 0 - ENOMEM;
+  /* 記述の表の空きも同じく先に見る。1 段で積むのは 3 つまでである */
+  if (odtop + 3 > NOD) return 0 - ENOMEM;
+  fl = 0;
+  if (spawnerr == 3) fl = (int)ld4(sa + 24);
 
   /* 引数をカーネル側へ写す。argv が 0 なら {path} 相当 */
   argvp = ld4(sa + 4);
@@ -1548,35 +1645,50 @@ int sys_spawn(unsigned sa) {
    * 500 / 501 と同じく呼んだプロセスが受け取った環境を引き継ぐ。
    * 500 / 501 の記録は 6 語目を持たないので**読んではいけない** */
   p = 0;
-  if (spawnerr == 2) p = ld4(sa + 20);
+  if (spawnerr >= 2) p = ld4(sa + 20);
   n = copyenv(p, n);
   if (n < 0) return n;
 
-  /* つなぎ替えの解決。0 なら親の結び先と位置を引き継ぐ */
-  ie = fd0ent;
-  ipos = fd0pos;
+  /* つなぎ替えの解決 (kernel32)。名前が 0 の fd は親と同じ記述を指す
+   * (位置を共有する)。名前があれば開いて新しい記述を積む。
+   * 入力の名前は出力を切り詰める前に引く (無ければ何も変えずに落ちる) */
+  ie = -1;
   p = ld4(sa + 8);
   if (p != 0) {
     if (cpystr(name, p, PATHMAX + 1) < 0) return 0 - E2BIG;
     ie = sfsfind(name);
     if (ie < 0) return 0 - ENOENT;
-    ipos = 0;
   }
-  oe = fd1ent;
-  opos = fd1pos;
+  oe = -1;
+  opos = 0;
   p = ld4(sa + 12);
   if (p != 0) {
     if (cpystr(name, p, PATHMAX + 1) < 0) return 0 - E2BIG;
-    oe = sfsfind(name);
-    if (oe < 0) {
-      oe = sfsnew(name);
-    } else {
-      st4(ent(oe) + E_LEN, 0);                  /* 切詰め */
-      touchent(oe);
-    }
-    if (oe < 0) return 0 - ENOMEM;
-    opos = 0;
+    oe = openout(name, fl & SP_OAPP, &opos);
+    if (oe < 0) return oe;
   }
+  /* 標準エラー。spawn2 (501) 以降のときだけ 5 語目を見る。
+   * spawn (500) は記録が 4 語なので**読んではいけない** (後ろは別のもので
+   * ある)。名前を写せないときは kernel31 と同じく継ぐ */
+  ee = -1;
+  epos = 0;
+  if (spawnerr) {
+    p = ld4(sa + 16);
+    if (p != 0 && cpystr(name, p, PATHMAX + 1) >= 0) {
+      ee = openout(name, fl & SP_EAPP, &epos);
+      if (ee < 0) return ee;
+    }
+  }
+  /* ここから先は失敗しない。記述を積む */
+  ot = odtop;
+  sf0 = sfd[0];
+  sf1 = sfd[1];
+  sf2 = sfd[2];
+  if (fl & SP_O2) sf1 = sfd[2];
+  if (fl & SP_E1) sf2 = sfd[1];
+  if (ie >= 0) sf0 = odpush(ie, 0, 0);
+  if (oe >= 0) sf1 = odpush(oe, opos, (fl & SP_OAPP) != 0);
+  if (ee >= 0) sf2 = odpush(ee, epos, (fl & SP_EAPP) != 0);
 
   /* 親を退避する (大きさと空きは検査済み) */
   b = savecur;
@@ -1586,10 +1698,12 @@ int sys_spawn(unsigned sa) {
     st4(b + 132 + i * 4, (unsigned)fdent[i]);
     st4(b + 196 + i * 4, (unsigned)fdpos[i]);
   }
-  st4(b + 260, (unsigned)fd0ent);
-  st4(b + 264, (unsigned)fd0pos);
-  st4(b + 268, (unsigned)fd1ent);
-  st4(b + 272, (unsigned)fd1pos);
+  /* 親の fd 0〜2 と，この spawn が積む前の odtop。積んだ 3 つまでは
+   * 子が終わると下ろす */
+  st4(b + 260, (unsigned)sfd[0]);
+  st4(b + 264, (unsigned)sfd[1]);
+  st4(b + 268, (unsigned)sfd[2]);
+  st4(b + 272, (unsigned)ot);
   st4(b + 276, ubrk);
   st4(b + 280, psp);
   st4(b + 284, imgsz);
@@ -1597,8 +1711,8 @@ int sys_spawn(unsigned sa) {
   /* 作業ディレクトリも親のものへ戻す。子が chdir しても親は動かない
    * (Unix と同じ)。子は親の cwd を引き継いで始まる */
   st4(b + 292, (unsigned)cwd);
-  st4(b + 296, (unsigned)fd2ent);
-  st4(b + 300, (unsigned)fd2pos);
+  st4(b + 296, 0);
+  st4(b + 300, 0);
   wcopy(b + 304, UBASE, imgsz);
   wcopy(b + 304 + imgsz, psp, stksz);
   savecur = b + 304 + imgsz + stksz;
@@ -1610,33 +1724,11 @@ int sys_spawn(unsigned sa) {
   tf[1] = setupstack();
   tf[31] = entry;
   for (i = 3; i < NFD; i++) fdent[i] = -1;
-  fd0ent = ie;
-  fd0pos = ipos;
-  fd1ent = oe;
-  fd1pos = opos;
-  /* 標準エラー。spawn2 (501) と spawn3 (504) のときだけ 5 語目を見る。
-   * spawn (500) は記録が 4 語なので**読んではいけない** (後ろは別のもので
-   * ある) */
-  fd2ent = -1;
-  fd2pos = 0;
-  if (spawnerr) {
-    unsigned pe;
-    pe = ld4(sa + 16);
-    if (pe != 0) {
-      if (cpystr(name, pe, PATHMAX + 1) >= 0) {
-        int ee;
-        ee = sfsfind(name);
-        if (ee < 0) {
-          ee = sfsnew(name);
-        } else {
-          st4(ent(ee) + E_LEN, 0);
-          touchent(ee);
-        }
-        fd2ent = ee;
-        fd2pos = 0;
-      }
-    }
-  }
+  sfd[0] = sf0;
+  sfd[1] = sf1;
+  sfd[2] = sf2;
+  pidlast = pidlast + 1;
+  pidof[depth] = pidlast;
   return 0;
 }
 
@@ -1654,17 +1746,23 @@ int spexit(int code) {
     fdent[i] = (int)ld4(b + 132 + i * 4);
     fdpos[i] = (int)ld4(b + 196 + i * 4);
   }
-  fd0ent = (int)ld4(b + 260);
-  fd0pos = (int)ld4(b + 264);
-  fd1ent = (int)ld4(b + 268);
-  fd1pos = (int)ld4(b + 272);
+  /* 親の fd 0〜2 を戻し，子のために積んだ記述を下ろす。親と共有して
+   * いた記述は下ろさないので，子が進めた位置が親に残る (kernel32) */
+  sfd[0] = (int)ld4(b + 260);
+  sfd[1] = (int)ld4(b + 264);
+  sfd[2] = (int)ld4(b + 268);
+  i = (int)ld4(b + 272);
+  while (odtop > i) {
+    odtop = odtop - 1;
+    /* 子の出力先が消されるのを待っていたなら，ここで解放する */
+    if ((ld4(ent(odent[odtop]) + E_FLAG) & F_DEL) && !inuse(odent[odtop]))
+      freeent(odent[odtop]);
+  }
   ubrk = ld4(b + 276);
   psp = ld4(b + 280);
   imgsz = ld4(b + 284);
   stksz = ld4(b + 288);
   cwd = (int)ld4(b + 292);
-  fd2ent = (int)ld4(b + 296);
-  fd2pos = (int)ld4(b + 300);
   wcopy(UBASE, b + 304, imgsz);
   wcopy(psp, b + 304 + imgsz, stksz);
   savecur = b;
@@ -1718,6 +1816,8 @@ int ktrap(void) {
   else if (n == SYS_SPAWN) { spawnerr = 0; r = sys_spawn(tf[9]); }
   else if (n == SYS_SPAWN2) { spawnerr = 1; r = sys_spawn(tf[9]); spawnerr = 0; }
   else if (n == SYS_SPAWN3) { spawnerr = 2; r = sys_spawn(tf[9]); spawnerr = 0; }
+  else if (n == SYS_SPAWN4) { spawnerr = 3; r = sys_spawn(tf[9]); spawnerr = 0; }
+  else if (n == SYS_GETPID) r = pidof[depth];
   else if (n == SYS_GETENVP) r = (int)sys_getenvp();
   else if (n == SYS_GETDENTS) r = sys_getdents64((int)tf[9], tf[10], (int)tf[11]);
   else if (n == SYS_MKDIRAT) r = sys_mkdirat((int)tf[9], tf[10], (int)tf[11]);
@@ -1778,10 +1878,14 @@ int main(void) {
   tbln = (int)ld4(SFSA + 12);
   for (i = 0; i < NFD; i++) fdent[i] = -1;
   cwd = 0;                              /* 起動時の作業ディレクトリはルート */
-  fd0ent = -1;
-  fd1ent = -1;
-  fd2ent = -1;
+  /* 標準入出力は端末で始まる。記述の表は空 (kernel32) */
+  sfd[0] = -1;
+  sfd[1] = -1;
+  sfd[2] = -1;
+  odtop = 0;
   depth = 0;
+  pidof[0] = 1;
+  pidlast = 1;
   savecur = SAVEA;
   /* 時間の計上 (第 27 世代)。全段を 0 にし，起動時刻を記録する。
    * 大域変数が 0 で始まることには頼らない */
