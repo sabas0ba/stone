@@ -5,8 +5,9 @@
 #   mk21.sh stone <作業>     tests/stage019/mk の記述を stone の OS の上の mk21 で
 #                            走らせ，記述ごとの出力を <作業>/<名前>.out に置く
 #
-# stone の上では命令は sh2 で走る。sh2 が > で結んだ出力を mk21 の子が継ぐと
-# 書いた内容が残らないので，出力は端末に出して console から記述ごとに切り出す。
+# stone の上では命令は $(SHELL) -c (/bin/sh に置いた sh6) で走る。go.sh の sh2 が
+# > で結んだ出力を mk21 の子が継ぐと書いた内容が残らない (docs/stage019-linux.md
+# 11.5) ので，出力は端末に出して console から記述ごとに切り出す。
 # uptodate.mk は 2 度走らせる (2 度目は何も作らない)。
 set -eu
 
@@ -26,13 +27,13 @@ build_host() {
 
 stone() {
     work=$1
-    for f in mk21 sh2.bin kernel31.bin; do
+    for f in mk21 sh6 kernel31.bin; do
         [ -s "tmp/build/$f" ] || die "stone の生成物が無い: tmp/build/$f (sh tools/build.sh stage019)"
     done
     rm -rf "$work"
     mkdir -p "$work/root/bin" "$work/root/t/src" "$work/root/t/out"
     cp tmp/build/mk21 "$work/root/mk21"
-    cp tmp/build/sh2.bin "$work/root/bin/sh2"
+    cp tmp/build/sh6 "$work/root/bin/sh"
     cp "$t"/*.mk "$t/in" "$work/root/t/"
     cp "$t"/src/* "$work/root/t/src/"
     {

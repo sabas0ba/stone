@@ -1,0 +1,15 @@
+one
+two
+0=nm 1=a 2=b #=2
+#=3 all=x y z
+1=a  b
+quoted ; semi
+exit=3
+false=1
+i=1
+i=2
+i=3
+f:arg
+then
+flag-e-skipped
+nested

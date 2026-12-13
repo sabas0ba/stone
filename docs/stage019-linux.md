@@ -313,7 +313,7 @@ mk20 (1,743 行) は固定の大きさの表 (規則 256・変数 512・展開 1
 - 読み: 行の継続，注釈，`=`・`:=`・`::=`・`+=`・`?=`，`override`・`export`・`unexport`，`define`/`endef`，`ifeq`/`ifneq`/`ifdef`/`ifndef`/`else` (`else ifeq` の形を含む)，`include`/`-include`/`sinclude`
 - 展開: `$(v)`・`${v}`・`$v`，名前の展開，置換参照，関数 (10.1 の全部と `info`・`word`・`wordlist`・`suffix`・`and`・`value`・`flavor`)。`eval` は展開した文字列を記述として読む
 - 規則: 複数の目標，型規則 (複数の目標の型規則は 1 回で全部を作る)，静的型規則，順序だけの依存，`::`，目標特有と型特有の変数，`.PHONY`・`.DELETE_ON_ERROR`・`.SECONDARY`・`.SECONDEXPANSION`
-- 実行: 命令は行ごとに展開し，行ごとに `$(SHELL) -c` で走らせる (stone では S4 の sh。今は sh2 に一時ファイルで渡す)。`@`・`-`・`+` の頭。`$(MAKE)` を含む行は `-n` でも走らせる。古さは時刻で判定する
+- 実行: 命令は行ごとに展開し，行ごとに `$(SHELL) -c` で走らせる (stone では /bin/sh に置いた sh6。11.3 節。S3 の間は sh2 に一時ファイルで渡していた)。`@`・`-`・`+` の頭。`$(MAKE)` を含む行は `-n` でも走らせる。古さは時刻で判定する
 - 再帰: `$(MAKE)` は自身。命令行の変数の代入と選択肢は `MAKEFLAGS` で子へ渡す。`MAKELEVEL`・`CURDIR`・`MAKECMDGOALS`・`MAKEFILE_LIST`。`MAKE_VERSION` は比べる相手の GNU make と同じ 4.4.1 と答える
 - 読み込んだ Makefile に規則があれば作り直し，作り直したら最初から読み直す (Kbuild の `include/config/auto.conf`)
 - 選択肢: `-f`・`-C`・`-n`・`-s`・`-k`・`-r`・`-R`・`-B`・`-j` (受けて逐次に走らせる)・`--no-print-directory`・`V=` などの変数
@@ -357,3 +357,83 @@ mk21 が `export` した変数を子へ渡すため，OS に環境変数を入�
 sh2 は libc26 のまま組んであり，spawn (500) で命令を起動する。kernel31 はその子に sh2 が受け取った環境を渡すので，mk21 -> sh2 -> 子の経路で環境が届く。npp1・ncc・mk21 は libc27 とリンクする。
 
 確かめは tests/stage019/mk/env.mk で行う。`export` した変数を，`$(MAKE)` で起動した子の mk21 が環境から読んで出す。stone の上で mk21 -> sh2 -> mk21 と渡り，GNU make と同じ出力になる。
+
+## 11. S4: sh の新しい世代 sh6 (2026-12-12〜)
+
+### 11.1 測ったこと (rv32-stone の Kbuild，2026-12-12)
+
+`tools/kbuildlog.sh` と同じ方法で，GNU make の `SHELL` を記録する台本に替えて rv32-stone の設定 (allnoconfig + `KCONFIG_ALLCONFIG`) から `vmlinux` まで回した。環境は `env -i PATH=... HOME=...` から始めた (呼ぶ側の環境の大きさが混ざらないように)。
+
+**レシピの形。** `sh -c` の起動は 4,209 回。
+
+| 形 | 数 | 例・註 |
+|---|---|---|
+| `trap` | 33,627 | ほぼすべてのレシピが `trap 'rm -f X; trap - HUP; kill -s HUP $$' HUP` を HUP・INT・QUIT・TERM・PIPE について並べる |
+| `kill` | 16,775 | 上の trap の中だけ |
+| `$$` | 17,055 | trap の中と，`TMP=.tmp_$$` などの一時の名前 |
+| `set -e` | 3,433 | |
+| `echo`・`rm`・`printf`・`mkdir` | 804・638・222・77 | |
+| `if` | 77 | `if [ ! -r X ] || ! cmp -s X Y; then ...` の形がある |
+| `sed`・`mv`・`head`・`grep`・`cd`・`wc`・`bc` | 11・7・6・2・2・1・1 | |
+| リダイレクト | `2>&1` 72・`2>/dev/null` 12・`>&2` 9・`<<` 1 | `{ ...; } > file` の形がある (timeconst.h) |
+| 算術展開 `$(( ))` | 0 | |
+
+ほかに，最初のレシピで `uname | sed`・`getconf LFS_CFLAGS 2>/dev/null`，try-run で `set -e; TMP=.tmp_$$/tmp; ...; trap "rm -rf .tmp_$$" EXIT; if ( ... )` (サブシェル) が現れる。
+
+**sh で起動される台本。**
+
+| 台本 | 使うもの (sh5 に無いものを含む) |
+|---|---|
+| usr/gen_initramfs_list.sh | 関数 14・`local`・`printf`・`shift`・`return`・`type`・`read`・`while`・`case`・`set -e`・`<<-` と `<<`・`${TMPDIR:-}`・`${x%}`・`${x#}` |
+| scripts/link-vmlinux.sh | `set -e`・`set -x`・`local`・`return`・`trap on_exit EXIT`・`trap on_signals HUP INT QUIT TERM`・`. include/config/auto.conf`・`command -v`・`expr 0$(cat .version) + 1`・`${x#}` |
+| scripts/mkmakefile | `<<` |
+| scripts/mkcompile_h | `set -f`・`export`・関数 |
+| scripts/checksyscalls.sh | `function` の語・`while read`・`<<` |
+| scripts/setlocalversion | `test`・`printf`・`return`・`local`・`cd`・`${scm:+}`・`${LOCALVERSION+}`・`.` |
+| scripts/atomic/check-atomics.sh | `while read`・`<<`・`${x#}`・`${x%%}` |
+
+**bc。** 呼ばれるのは `echo 250 | bc -q kernel/time/timeconst.bc` の 1 回だけである。timeconst.bc は `scale=0`・`define` と `auto`・`while`・`for`・`if`/`else`・`return`・`^`・`%`・`/`・比較・文字列と `\q` を含む `print`・`obase=16` と `obase=10`・`halt`・`read()` を使い，任意精度の整数が要る。
+
+**引数と環境の器 (S3 の残り)。** kernel31 は argv と環境を合わせて 32 KiB・1,024 語の器に写す (10.5)。起動ごとに環境と引数の大きさを記録した結果は次のとおりで，どちらも上限の半分に届かない。
+
+| 起動 | 回数 | 最大 |
+|---|---|---|
+| `sh -c` | 4,209 | 127 語 (環境 124・引数 3)。14,181 B (環境 123 個 6,762 B・引数 7,419 B) |
+| 道具 (gcc など) | 726 | 210 語 (環境 123・引数 87，gcc)。9,303 B (環境 7,991 B・引数 1,312 B，gcc) |
+
+バイト数は文字列の終わりの 0 を含む。環境は GNU make が輸出したものなので，第 4 段 (11.4) で mk21 のホスト版で回した時に測り直す。
+
+### 11.2 進め方 (2026-12-12)
+
+sh6 は sh5 (stage017) の全文複製に足していく (7.2)。1 つの PR に収めると見通しが悪いので，次の 4 段に分けて積む。
+
+| 段 | 内容 |
+|---|---|
+| 1 | 計測と設計 (この章)，sh5 の複製，`-c`・環境の取込みと受渡し・`export`，mk21 を `$(SHELL) -c` へ |
+| 2 | レシピの構文: `trap`・`kill`・`$$`・`set -e`・`return`・`.`・`exec`・`( )` の分離・`printf`・`cmp`・`getconf`・`${x+}` と `${x-}`，表の動的化。11.5 の出力の引継ぎ |
+| 3 | bc1 (timeconst.bc が使う部分集合) |
+| 4 | scripts/*.sh を通し，Kbuild 全体をホスト版の mk21 と sh6 で回して GNU make と比べる。stone の上で確かめる |
+
+### 11.3 第 1 段で足したもの
+
+- `sh -c 文字列 [名前 [引数...]]`。名前が `$0`，その後が `$1` からになる。ほかの 1 文字の選択肢 (`-e` など) は `set -e` と同じく今は読み飛ばす (第 2 段)
+- 起動時に `environ` を変数表へ取り込み，輸出の印を付ける。外部コマンドへは輸出された変数だけを `spawne` で渡す。環境を組む器はカーネルの器と同じ大きさで，文字列の置き場 (sarena) を使わない (外部コマンドを呼ぶたびに減っていくため)
+- `export NAME[=値]` と `export -p`。`export -p` の出力は `eval` で読み直せる形である。値の無い名前を `export` すると印だけが付き，値が入った時に環境へ出る
+- `unset` は変数を表から取り除く。sh5 は値を空にするだけだったので，輸出された変数が空の値で子へ渡っていた
+- 前置の代入 (`VAR=値 cmd`) は，そのコマンドの間だけ有効で輸出される (sh5 では恒久の代入だった)。特殊組込み (`:`・`eval`・`exit`・`export`・`set`・`shift`・`unset`) の前とコマンドが無い行では恒久である。関数の前の代入も関数の間だけである (dash と同じ)。値の展開はコマンドの語を展開した後に行う (`X=1 echo $X` は元の X を出す)
+- `SH_HOST` を定義するとホストの cc で組める。`spawne` を fork と execve で置き換えるだけで，入出力の受け方は stone と同じにした (名前は切り詰めて開く)。違いは，斜線を含まない名前を PATH から探すことである (stone のカーネルは名前をそのままファイルとして引く)
+
+mk21 は stone の上でもホストと同じく `$(SHELL) -c 命令` で起動する (`$(SHELL)` の既定は `/bin/sh` で，stone では sh6 をそこへ置く)。命令を一時ファイルに書く手順は無くなった。`$(shell)` の出力は今までどおり一時ファイル (`_mk<MAKELEVEL>.out`) で受ける。
+
+### 11.4 確かめたこと (第 1 段)
+
+| 何を | どう | 結果 |
+|---|---|---|
+| `-c` と環境 | tests/stage019/sh の 2 つの台本 (c.sh・env.sh) を，ホストの dash (`env -i PATH=/usr/bin:/bin`) で走らせた出力を期待とし，ホスト版の sh6 と stone の上の sh6 の出力と比べる (tools/sh6.sh) | すべて一致 |
+| mk21 から sh6 へ | tests/stage019/mk の記述を stone の上の mk21 で走らせる (命令は `/bin/sh -c`) | 10.4・10.5 と同じ期待に一致 |
+
+### 11.5 出力の引継ぎ (10.4 の末尾)
+
+stone の上で `>` で結んだ出力を子が継ぐと，子が書いた内容が残らない。kernel31 のコードを読むと，spawn は親の fd 1 の結び先と位置を退避し，子に同じ結び先と位置を渡す。子が終わると親の位置を spawn の前の値へ戻すので，**子が書いた分だけ親の位置が進まず，親が後で書くと上書きする** (Unix では親子が位置を共有する)。
+
+あわせて，spawn は出力をファイル名で受けて必ず切り詰めるので，sh の `>>` と，`{ ...; } > file` の中の外部コマンドの出力は追記にならない。どちらも第 2 段で，カーネルの次の世代 (受け継いだ結び先の位置を親へ返す，追記の印を受ける) と sh6 のつなぎ替えを合わせて直す。それまでの試験は，出力を端末に出して console から切り出す。

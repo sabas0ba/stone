@@ -47,9 +47,9 @@
  *
  * ---- stone の上で ----
  *
- * 命令は今は sh2 に一時ファイルで渡す (sh2 は -c を持たない。S4 の sh が
- * できたら $(SHELL) -c に揃える)。環境は libc27 の spawne で子へ渡す
- * (kernel31 が要る。sh2 は受けた環境をそのまま自分の子へ渡す)。
+ * 命令はホストと同じく $(SHELL) -c で渡す (S4 の sh6 から。11.3 節)。
+ * $(SHELL) の既定は /bin/sh で，stone では sh6 をそこへ置く。環境は
+ * libc27 の spawne で子へ渡す (kernel31 が要る)。
  * MK_HOST を定義するとホストの POSIX (fork・execve・waitpid) で組む。
  *
  * C89 で書く。cc15as と libc27 で stone の OS 向けに，ホストの gcc で
@@ -2988,67 +2988,54 @@ static char *shell_output(const char *cmd, int *status)
     return b.s ? sb_take(&b) : xstrdup("");
 }
 #else
-/* stone: sh2 は -c を持たないので命令を一時ファイルに書いて渡す。環境は
- * spawne で渡す */
-/* 一時ファイルの名前には MAKELEVEL を入れる。子の mk21 が同じ場所で
- * 同じ名前を切り詰めると，親の sh2 が読んでいる途中の命令が消える */
-static char mk_tmp[32], mk_out[32];
-#define MK_TMP tmp_name(mk_tmp, "sh")
-#define MK_OUT tmp_name(mk_out, "out")
+/* stone: $(SHELL) -c で走らせる (sh6。docs/stage019-linux.md 11.3)。環境は
+ * libc27 の spawne で渡す。$(shell) の出力は一時ファイルで受ける
+ * (カーネルにパイプが無い)。名前に MAKELEVEL を入れるのは，子の mk21 が
+ * 同じ場所で同じ名前を切り詰めると親の読む前に消えるからである */
+static char mk_out[32];
 
-static char *tmp_name(char *buf, const char *ext)
+static char *out_name(void)
 {
-    sprintf(buf, "_mk%d.%s", makelevel, ext);
-    return buf;
+    sprintf(mk_out, "_mk%d.out", makelevel);
+    return mk_out;
 }
 
-static int write_tmp(const char *cmd)
+/* $(SHELL) -c cmd を spawne で走らせて終了コードを返す。out は標準出力の
+ * 行き先 (0 なら受け継ぐ) */
+static int spawn_shell(const char *cmd, char *out)
 {
-    int fd = open(MK_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (fd < 0)
-        return -1;
-    write(fd, (char *)cmd, strlen(cmd));
-    write(fd, "\n", 1);
-    close(fd);
-    return 0;
+    char *av[4];
+    char **env;
+    char *sh;
+    int r;
+    env = build_env();
+    sh = shell_path();
+    fflush(stdout);
+    av[0] = sh;
+    av[1] = "-c";
+    av[2] = (char *)cmd;
+    av[3] = 0;
+    r = spawne(sh, av, 0, out, 0, env);
+    if (r < 0)
+        fprintf(stderr, "%s: %s: cannot run\n", progname, sh);
+    free_env(env);
+    free(sh);
+    return r < 0 ? 127 : r;
 }
 
 static int run_cmd(const char *cmd, int out_fd)
 {
-    char *av[3];
-    char **env;
-    int r;
     (void)out_fd;
-    if (write_tmp(cmd) < 0)
-        die("*** 一時ファイルが作れない: %s", MK_TMP, 0);
-    env = build_env();
-    fflush(stdout);
-    av[0] = "/bin/sh2";
-    av[1] = MK_TMP;
-    av[2] = 0;
-    r = spawne("/bin/sh2", av, 0, 0, 0, env);
-    free_env(env);
-    unlink(MK_TMP);
-    return r < 0 ? 127 : r;
+    return spawn_shell(cmd, 0);
 }
 
 static char *shell_output(const char *cmd, int *status)
 {
-    char *av[3], *r;
-    char **env;
+    char *r;
     size_t len;
-    if (write_tmp(cmd) < 0)
-        die("*** 一時ファイルが作れない: %s", MK_TMP, 0);
-    fflush(stdout);
-    env = build_env();
-    av[0] = "/bin/sh2";
-    av[1] = MK_TMP;
-    av[2] = 0;
-    *status = spawne("/bin/sh2", av, 0, MK_OUT, 0, env);
-    free_env(env);
-    unlink(MK_TMP);
-    r = read_file(MK_OUT, &len);
-    unlink(MK_OUT);
+    *status = spawn_shell(cmd, out_name());
+    r = read_file(mk_out, &len);
+    unlink(mk_out);
     return r ? r : xstrdup("");
 }
 #endif
