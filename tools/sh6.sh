@@ -17,7 +17,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 HOSTCC=${HOSTCC:-gcc}
 t=tests/stage019/sh
-scripts="c env"
+scripts="c env out"
 
 die() { echo "sh6.sh: $*" >&2; exit 1; }
 
@@ -46,7 +46,7 @@ check_host() {
 
 stone() {
     work=$1
-    for f in sh6 sh2.bin kernel31.bin; do
+    for f in sh6 sh2.bin kernel32.bin; do
         [ -s "tmp/build/$f" ] || die "stone の生成物が無い: tmp/build/$f (sh tools/build.sh stage019)"
     done
     rm -rf "$work"
@@ -61,7 +61,7 @@ stone() {
         done
         echo 'echo "== end"'
     } > "$work/root/go.sh"
-    OS18_KERNEL=kernel31.bin sh tools/os18.sh run "$work/root" "$work/out"
+    OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$work/root" "$work/out"
     for n in $scripts; do
         sed -n "/^== $n\$/,/^== /p" "$work/out.console" | sed '1d;$d' > "$work/$n.out"
     done

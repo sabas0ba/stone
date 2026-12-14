@@ -27,7 +27,7 @@ build_host() {
 
 stone() {
     work=$1
-    for f in mk21 sh6 kernel31.bin; do
+    for f in mk21 sh6 kernel32.bin; do
         [ -s "tmp/build/$f" ] || die "stone の生成物が無い: tmp/build/$f (sh tools/build.sh stage019)"
     done
     rm -rf "$work"
@@ -52,7 +52,7 @@ stone() {
         echo "/mk21 -s -f env.mk"
         echo 'echo "== end"'
     } > "$work/root/go.sh"
-    OS18_KERNEL=kernel31.bin sh tools/os18.sh run "$work/root" "$work/out"
+    OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$work/root" "$work/out"
     for n in vars rules uptodate uptodate2 dryrun env; do
         sed -n "/^== $n\$/,/^== /p" "$work/out.console" | sed '1d;$d' > "$work/$n.out"
     done
