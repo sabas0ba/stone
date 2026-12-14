@@ -334,8 +334,8 @@
  * 消すを繰り返すとイメージを使い切る」ことだが，それは ENOSPC で
  * はっきり失敗するので bad ではない。
  *
- * 削除はディレクトリには適用されない (中身が残るため)。空のディレクトリを
- * 消す手段は要るときに足す。
+ * 削除はディレクトリには適用されない (中身が残るため)。空のディレクトリは
+ * 第 19 世代の S4 で unlinkat の AT_REMOVEDIR として足した (rmdirent)。
  *
  * 第 4 部はシェルにパイプを入れるのが本題で，そのパイプは一時ファイルで
  * 中継する。**削除が無いと一時ファイルが溜まる一方になる**ので，
@@ -547,6 +547,10 @@ int urun(void);
 #define ENOSPC   28
 #define ERANGE   34
 #define ENOSYS   38
+#define ENOTEMPTY 39
+
+/* unlinkat の flags (Linux と同じ値) */
+#define AT_REMOVEDIR 0x200
 
 #define NFD 16
 #define MAXDEP 8
@@ -1258,6 +1262,44 @@ int freeent(int i) {
   return 0;
 }
 
+/* 空のディレクトリ i を消す。
+ *
+ * 断る場合:
+ *   ディレクトリでない          ENOTDIR
+ *   子が残っている               ENOTEMPTY (消されたがまだ開いている項目は
+ *                                親を 0 にしてあるので子に数えない)
+ *   誰かの作業ディレクトリである EBUSY (走っているプロセスと，spawn で
+ *                                退避している親のすべて)
+ *   fd が指している              EBUSY (走っているプロセスの fd と，退避
+ *                                している親の fd のすべて)
+ *
+ * 作業ディレクトリや fd を残したまま消すと，その項目番号が後で別の
+ * ファイルに割り当たり，**黙って別の物を指す**。Linux は消えた
+ * ディレクトリを指し続けられるが，sfs2 の項目番号にはその余地が無いので
+ * 断る */
+int rmdirent(int i) {
+  unsigned e;
+  int k;
+  int d;
+  e = ent(i);
+  if ((ld4(e + E_FLAG) & F_DIR) == 0) return 0 - ENOTDIR;
+  for (k = 1; k < tbln; k++) {
+    unsigned c;
+    c = ent(k);
+    if ((ld4(c + E_FLAG) & F_USED) != 0 && (ld4(c + E_FLAG) & F_DEL) == 0
+        && (int)ld4(c + E_PAR) == i)
+      return 0 - ENOTEMPTY;
+  }
+  if (cwd == i || inuse(i)) return 0 - EBUSY;
+  for (d = 0; d < depth; d++) {
+    if ((int)ld4(sbase[d] + 292) == i) return 0 - EBUSY;
+    for (k = 0; k < NFD; k++)
+      if ((int)ld4(sbase[d] + 132 + k * 4) == i) return 0 - EBUSY;
+  }
+  freeent(i);
+  return 0;
+}
+
 int sys_unlinkat(int dirfd, unsigned path, int flags) {
   int i;
   unsigned e;
@@ -1265,8 +1307,11 @@ int sys_unlinkat(int dirfd, unsigned path, int flags) {
   if (i < 0) return 0 - ENOENT;
   if (i == 0) return 0 - EBUSY;                 /* ルートは消せない */
   e = ent(i);
-  /* ディレクトリは中身が残るので消さない。空かどうかを見て許す方式も
-   * あるが，要るまで作らない (要らない機能は bad の原因になる) */
+  /* AT_REMOVEDIR は空のディレクトリを消す (rmdir)。Kbuild の try-run が
+   * `rm -rf .tmp_$$` で作業用のディレクトリを片づけるのに要る
+   * (docs/stage019-linux.md 11.9) */
+  if (flags & AT_REMOVEDIR) return rmdirent(i);
+  /* ディレクトリは中身が残るので unlink では消さない (Linux と同じ) */
   if (ld4(e + E_FLAG) & F_DIR) return 0 - EISDIR;
   if (inuse(i)) {
     /* まだ開いている。**名前と親だけ消して実体は残す。**

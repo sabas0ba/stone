@@ -39,6 +39,10 @@ char *getcwd(char *buf, size_t size);
  * ディレクトリには適用できない (EISDIR)。開いている fd はそのまま使える */
 int unlink(char *path);
 
+/* 空のディレクトリを消す (第 19 世代)。子が残れば ENOTEMPTY，作業
+ * ディレクトリか fd が指していれば EBUSY */
+int rmdir(char *path);
+
 /* 記憶域の末尾を n バイト伸ばし，伸ばす前の末尾を返す。失敗は (void *)-1 */
 void *sbrk(int n);
 
