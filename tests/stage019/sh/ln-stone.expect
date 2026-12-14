@@ -1,0 +1,3 @@
+sym dir st=1
+source not made
+ln: sfs2 has no symbolic links: 'source2'
