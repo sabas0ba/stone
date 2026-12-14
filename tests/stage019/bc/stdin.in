@@ -1,0 +1,4 @@
+print "from stdin\n"
+sq(2^35)
+quit
+print "not reached\n"
