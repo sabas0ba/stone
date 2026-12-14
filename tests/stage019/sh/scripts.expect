@@ -1,0 +1,148 @@
+-- head
+cc 1.0
+cc 1.0
+cc 1.0
+second
+cc 1.0
+n0 st=0
+bad st=1
+-- cat
+cc 1.0
+second
+third
+7
+-- expr
+328959
+8
+3
+1
+-3
+-3
+9
+1
+1
+1
+1
+0
+5
+3
+0
+3
+0
+3
+0
+bcd
+
+st=0
+zero st=1
+nonint st=2
+div0 st=2
+-- rm
+rm dir st=1
+a stays
+rm -rf st=0
+a gone
+rm -r empty st=0
+d gone
+rm -f nosuch st=0
+rm nosuch st=1
+-e gone
+made
+try-run cleaned
+-- ln
+hard st=0
+one
+again st=1
+force st=0
+two
+into dir st=0
+one
+sym file st=0
+two
+sym force st=0
+one
+one arg st=1
+-- read
+#warning syscall exit (1 sys_exit)
+#warning syscall fork (2 sys_fork)
+#warning syscall read (3 sys_read)
+[3][i386	read	sys_read]
+[1][i386 exit sys_exit]
+[2][i386  fork   sys_fork]
+[x][comment]
+l1=3	i386	read	sys_read
+l2=1 i386 exit sys_exit
+x=3	i386	read	sys_read y=3	i386	read	sys_read
+p=a b q=cd e
+p=a\ q=b c
+one=[lead  mid  trail]
+u=[a] v=[b] w=[:c:]
+m=[only] n=[]
+st=1 z=[noeol]
+st=1 e=[]
+-- sort
+sort -n
+-3 a
+-0 z
+0 y
+abc
+2.5 a
+2.50 b
+ 7 q
+10 x
+10 x
+sort -rn
+10 x
+10 x
+ 7 q
+2.50 b
+2.5 a
+abc
+0 y
+-0 z
+-3 a
+sort -u
+ 7 q
+-0 z
+-3 a
+0 y
+10 x
+2.5 a
+2.50 b
+abc
+sort -nu
+-3 a
+abc
+2.50 b
+ 7 q
+10 x
+sort -r
+abc
+2.50 b
+2.5 a
+10 x
+10 x
+0 y
+-3 a
+-0 z
+ 7 q
+ 7 q
+-0 z
+-3 a
+0 y
+10 x
+10 x
+2.5 a
+2.50 b
+abc
+-- xtrace
++ A=1
++ [ 1 = 1 ]
++ echo yes
+yes
++ f arg
+in-f
++ set +x
+quiet
++ : one
++ set +o xtrace

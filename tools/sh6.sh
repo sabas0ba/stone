@@ -4,10 +4,12 @@
 #   sh6.sh host             ホスト版を tmp/sh6/sh6 に組む (SH_HOST)
 #   sh6.sh check-host <作業> tests/stage019/sh の台本をホスト版の sh6 で走らせ，
 #                            台本ごとの出力を <作業>/<名前>.out に置く
-#   sh6.sh stone <作業>      同じ台本を stone の OS の上の sh6 で走らせる
+#   sh6.sh stone <作業>      同じ台本と stone だけの台本 (stone_only) を stone の OS の
+#                            上の sh6 で走らせる
 #
 # 台本は $1 に試すシェルの経路を受ける。期待 (<名前>.expect) はホストの dash で
-# `env -i PATH=/usr/bin:/bin dash <台本> dash` として作った。
+# `env -i PATH=/usr/bin:/bin dash <台本> dash` として作った。stone だけの台本の
+# 期待は手で書いた (ホストと振舞いが違う所を見るため)。
 #
 # stone の上では sh6 を /bin/sh に置き，go.sh (sh2) から台本ごとに起動する。
 # 出力は端末に出して console から台本ごとに切り出す (tools/mk21.sh と同じ)。
@@ -17,7 +19,9 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 HOSTCC=${HOSTCC:-gcc}
 t=tests/stage019/sh
-scripts="c env out recipe"
+scripts="c env out recipe scripts"
+# stone の上だけで走らせる台本 (期待は手で書いた。ホストと振舞いが違う所を見る)
+stone_only="ln-stone"
 
 die() { echo "sh6.sh: $*" >&2; exit 1; }
 
@@ -52,17 +56,17 @@ stone() {
     rm -rf "$work"
     mkdir -p "$work/root/bin" "$work/root/t"
     cp tmp/build/sh6 "$work/root/bin/sh"
-    for n in $scripts; do cp "$t/$n.sh" "$work/root/t/"; done
+    for n in $scripts $stone_only; do cp "$t/$n.sh" "$work/root/t/"; done
     {
         echo "cd /t"
-        for n in $scripts; do
+        for n in $scripts $stone_only; do
             echo "echo \"== $n\""
             echo "/bin/sh /t/$n.sh /bin/sh"
         done
         echo 'echo "== end"'
     } > "$work/root/go.sh"
     OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$work/root" "$work/out"
-    for n in $scripts; do
+    for n in $scripts $stone_only; do
         sed -n "/^== $n\$/,/^== /p" "$work/out.console" | sed '1d;$d' > "$work/$n.out"
     done
 }
