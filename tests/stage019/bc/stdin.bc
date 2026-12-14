@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* 引数のファイルを読み終えたら標準入力 (stdin.in) を台本として読む
+ * (docs/stage019-linux.md 11.8)。期待はホストの GNU bc 1.07.1 で作った。 */
+define sq(x) { return x * x }
+print "from file\n"

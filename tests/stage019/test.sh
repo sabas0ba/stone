@@ -42,6 +42,10 @@
 #      exec・( ) の分離・printf・cmp・getconf・${x+}/${x-} 等・here-doc) が
 #      dash と同じであり，引数・語・関数・変数が固定の表の上限を超えても
 #      動くこと (同 11.7 節)
+#  16. bc1 が Kbuild の `echo HZ | bc -q kernel/time/timeconst.bc` で GNU bc と
+#      同じ timeconst.h を出し，多倍長の算術・構文・read()・標準入力・実行時の
+#      誤りで GNU bc と同じ標準出力を出すこと (同 11.8 節)。ホスト版と stone
+#      の上の bc1 の両方で見る。timeconst は Linux のソースが無ければ飛ばす
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -267,6 +271,46 @@ for n in c env out recipe; do
     cmp -s "tests/stage019/sh/$n.expect" "$out/sh/$n.out"
     report $? "stone: $n.sh ($what) が dash と同じ出力を出す"
 done
+
+section "bc1: timeconst.bc と bc の部分集合 (docs/stage019-linux.md 11.8 節)"
+
+# 期待はホストの GNU bc 1.07.1 で作った (tools/bc1.sh の頭の註)
+bc=tests/stage019/bc
+sh tools/bc1.sh host > /dev/null 2>&1
+report $? "host: bc1 をホストの cc で組む"
+sh tools/bc1.sh check-host "$out/bc-host" > /dev/null 2>&1
+sh tools/bc1.sh stone "$out/bc" > "$out/bc.log" 2>&1
+for n in arith syntax read stdin errors; do
+    case "$n" in
+    arith) what="多倍長の + - * / % ^ と比較・obase・折返し"; st=0 ;;
+    syntax) what="演算子の強さ・印字の規則・制御・関数・動的な有効範囲・halt"; st=0 ;;
+    read) what="read() と ibase"; st=0 ;;
+    stdin) what="ファイルの後に標準入力を台本として読む・quit"; st=0 ;;
+    errors) what="実行時の誤りの行を捨てて続け，状態 1 で終わる"; st=1 ;;
+    esac
+    for w in bc-host bc; do
+        case "$w" in bc-host) where=host ;; *) where=stone ;; esac
+        cmp -s "$bc/$n.expect" "$out/$w/$n.out" && [ "$(cat "$out/$w/$n.st")" = "$st" ]
+        report $? "$where: $n.bc ($what) が GNU bc と同じ出力を出す"
+    done
+done
+cmp -s "$bc/wrap30.expect" "$out/bc-host/wrap30.out" &&
+    cmp -s "$bc/wrap0.expect" "$out/bc-host/wrap0.out"
+report $? "host: BC_LINE_LENGTH を 30 と 0 にした折返しが GNU bc と同じ"
+if [ -f "$linux/kernel/time/timeconst.bc" ]; then
+    for w in bc-host bc; do
+        case "$w" in bc-host) where=host ;; *) where=stone ;; esac
+        ok=0
+        while read -r sum hz; do
+            [ "$(sha256sum < "$out/$w/timeconst-$hz.out" | cut -d' ' -f1)" = "$sum" ] &&
+                [ "$(cat "$out/$w/timeconst-$hz.st")" = 0 ] || ok=1
+        done < "$bc/timeconst.sha256"
+        [ "$ok" -eq 0 ]
+        report $? "$where: timeconst.bc の HZ 8 通りの出力が GNU bc と同じ (echo HZ | bc1 -q)"
+    done
+else
+    echo "skip Linux のソースが無い (sh tools/fetch.sh linux54)。**timeconst.bc は検査していない**"
+fi
 
 section "kernel30: 64 語を超える引数を子に渡す (docs/stage019-linux.md 9 章)"
 

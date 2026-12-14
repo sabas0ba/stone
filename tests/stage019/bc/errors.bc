@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* 実行時の誤り (docs/stage019-linux.md 11.8)。診断の文面は GNU bc と違う
+ * ので標準出力だけを比べる。誤りの行を捨てて次の行へ進むことを見る。
+ * 期待はホストの GNU bc 1.07.1 で作った。 */
+define f(x) { return x }
+print "begin\n"
+1 / 0; print "same line after divide\n"
+print "next line\n"
+5 % 0
+nosuch(1)
+f(1, 2)
+f()
+0 ^ -1
+define g(x) { print "in g\n"; return 1 / x }
+g(0); print "same line after g\n"
+print "end\n"

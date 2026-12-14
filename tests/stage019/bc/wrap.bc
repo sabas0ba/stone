@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* 出力の折返し (docs/stage019-linux.md 11.8)。BC_LINE_LENGTH を 30 と 0 に
+ * して走らせる。期待はホストの GNU bc 1.07.1 で作った。 */
+print "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz\n"
+2^200
+print "x", 2^150, "y\n"
+"bare string that is long enough to wrap at thirty columns
+"
+obase = 16
+2^200
+halt
