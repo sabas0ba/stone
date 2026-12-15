@@ -1,0 +1,196 @@
+-- pid
+pid stable
+pid numeric
+pid positive
+child pid differs
+-- exit trap
+body
+bye 3
+st=3
+in trap
+st=5
+fell off
+st=1
+none
+st=0
+second
+-- trap list
+trap -- 'echo x' EXIT
+trap -- 'rm -f t' HUP
+trap -- '' INT
+trap -- 'rm -f t' TERM
+x
+empty
+-- kill
+st=143
+st=129
+st=130
+st=137
+st=129
+tmpkb removed
+caught
+continued
+st=0
+ignored
+st=0
+st=143
+st=143
+KILL
+TERM
+TERM
+-- set -e
+a
+st=1
+a
+st=1
+a
+st=1
+e
+after
+st=0
+or
+after
+st=0
+after
+st=0
+after
+st=0
+after
+st=0
+st=1
+in f
+after
+st=0
+st=1
+after
+st=0
+st=1
+st=1
+after
+st=0
+trap 1
+st=1
+st=1
+st=1
+st=2
+st=2
+after 2
+n y
+st=0
+st=1
+st=0
+-- return
+f1
+f st=4
+g1
+g st=0
+h st=1
+sub st=6
+before
+st=3
+-- dot
+in dot 1 args
+st=7 dv=from_dot
+dfn arg
+st=2
+dot args 3
+after dot 3 p
+-- exec
+replaced
+st=0
+st=1
+ex
+st=0
+st=0
+one
+two
+o
+e
+-- subshell
+in inner
+out outer
+/
+cwd kept
+st=9
+sub body
+sub exit
+after sub
+sub f
+f1
+x=cmd v=outer
+st=4
+z=/
+cwd kept again
+sub 2
+out 3
+nested
+a
+b
+st=0
+st=1
+w=deep
+-- printf
+hello
+a-b
+c-d
+e-
+[   ab][cd   ][ef]
+[42][   42][42   ][00042][+42]
+[ff][FF][10][7]
+[x][q]
+a	b|a\tb
+no newline
+%||
+31
+8
+-3
+[   7][z  ]
+
+eA
+stop005|  a|
+-- cmp
+same st=0
+diff st=1
+c1 c3 differ: char 3, line 1
+st=1
+st=0
+missing st=2
+short st=1
+-- getconf
+
+
+
+st=2
+-- expansions
+[d][][val]
+[d][d][val]
+[][a][a]
+[][][a]
+[as][as]
+[as2][as2]
+[3][0][3]
+[10][11][11]
+st=2
+st=2
+1 1
+[none][0]
+CC=gcc
+PFX=pre
+-- here-doc
+q $hv `x` \$
+dq $hv
+bs $hv
+u val $hv
+after val
+a1
+b1
+tab val
+-- tables
+args 300 w299
+big 16384
+fn0
+fn99
+new
+v0 v599
+q $big
+done

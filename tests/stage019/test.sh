@@ -38,6 +38,19 @@
 #  14. リダイレクトと出力の受け渡し (子と孫への出力の継承・>>・2>&1・>&2・群・
 #      命令置換) が dash と同じであること。stone の上では kernel32 の開いた
 #      ファイルの記述の表と spawn4 を経る (同 11.5 節)
+#  15. レシピと scripts/*.sh が使う構文 ($$・trap・kill・set -e・return・.・
+#      exec・( ) の分離・printf・cmp・getconf・${x+}/${x-} 等・here-doc) が
+#      dash と同じであり，引数・語・関数・変数が固定の表の上限を超えても
+#      動くこと (同 11.7 節)
+#  16. bc1 が Kbuild の `echo HZ | bc -q kernel/time/timeconst.bc` で GNU bc と
+#      同じ timeconst.h を出し，多倍長の算術・構文・read()・標準入力・実行時の
+#      誤りで GNU bc と同じ標準出力を出すこと (同 11.8 節)。ホスト版と stone
+#      の上の bc1 の両方で見る。timeconst は Linux のソースが無ければ飛ばす
+#  17. Kbuild のレシピと台本を mk21・sh6・bc1 のホスト版で回した出力が GNU make の
+#      ものと一致し，mk21 とホストの sh で回したものと木全体 (一時のディレクトリの
+#      片づけと source の記号リンクを含む) が一致すること。台本が使う道具と組込み
+#      (head・cat・expr・rm -r・ln・read・sort -n・set -x) が dash と同じであり，
+#      stone の上ではディレクトリへ向けた ln -s が誤りになること (同 11.9 節)
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -222,6 +235,30 @@ if [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && command -v "
     done
     diff "$out/re-ref.log" "$out/re-mk.log" > "$out/re.diff"
     report $? "kbuild: 2 度目に走る命令の列が GNU make と行ごとに一致する"
+
+    section "sh6・bc1: Kbuild のレシピと台本を sh6 と bc1 で回して一致する (docs/stage019-linux.md 11.9)"
+
+    sh tools/sh6.sh host > /dev/null 2>&1 && sh tools/bc1.sh host > /dev/null 2>&1
+    report $? "host: sh6 と bc1 をホストの cc で組む"
+    rm -rf "$out/kb-sh"
+    KB18_MAKE="$repo_root/tmp/mk21/mk21" KB18_NCC="$repo_root/tmp/npp1/ncc" \
+        KB18_SH="$repo_root/tmp/sh6/sh6" KB18_BC="$repo_root/tmp/bc1/bc1" \
+        sh tools/kb18.sh run "$out/kb-sh" allnoconfig "$cfg" > "$out/kb-sh.log" 2>&1
+    report $? "kbuild: mk21・sh6・bc1 で設定と vmlinux・Image まで組む"
+    sh tools/kb18.sh cmp "$out/kb-ref" "$out/kb-sh" > "$out/kb-cmp-sh.log" 2>&1
+    r=$?
+    tail -n 1 "$out/kb-cmp-sh.log"
+    report $r "kbuild: GNU make で回したものと生成物と依存の記録 (.cmd) がすべて一致する"
+    # mk21 とホストの sh で回したものと木全体を比べる。片づけ損ねた一時の
+    # ディレクトリ (try-run の .tmp_*) や，作り損ねた source の記号リンクも見る
+    sh tools/kb18.sh tree "$out/kb-mk" "$out/kb-sh" > "$out/kb-tree-sh.log" 2>&1
+    r=$?
+    tail -n 1 "$out/kb-tree-sh.log"
+    report $r "kbuild: mk21 とホストの sh で回したものと木全体 (名前・種類・中身) が一致する"
+    # checksyscalls.sh は grep | sort -n | while read で表を読み，前処理器の
+    # #warning を出す。read と sort -n が効いていれば同じ警告が同じ行で出る
+    [ "$(grep '#warning syscall' "$out/kb-mk/kb18/build.out")" = "$(grep '#warning syscall' "$out/kb-sh/kb18/build.out")" ]
+    report $? "kbuild: checksyscalls.sh の警告が mk21 とホストの sh で回したものと同じ"
 else
     echo "skip Linux のソースか conf が無い (sh tools/fetch.sh linux54，sh tools/kconfref.sh flex)。**この節は検査していない**"
 fi
@@ -244,24 +281,68 @@ done
 [ "$(cat "$out/mk/uptodate2.out")" = "mk: Nothing to be done for 'all'." ]
 report $? "stone: 2 度目は何も作らない (時刻で古さを判定する)"
 
-section "sh6: -c・環境・出力の受け渡し (docs/stage019-linux.md 11 章)"
+section "sh6: -c・環境・出力の受け渡し・レシピの構文 (docs/stage019-linux.md 11 章)"
 
 # 期待はホストの dash で作った (tools/sh6.sh の頭の註)
 sh tools/sh6.sh host > /dev/null 2>&1
 report $? "host: sh6 をホストの cc で組む"
 sh tools/sh6.sh check-host "$out/sh-host" > /dev/null 2>&1
 sh tools/sh6.sh stone "$out/sh" > "$out/sh.log" 2>&1
-for n in c env out; do
+for n in c env out recipe scripts; do
     case "$n" in
     c) what="-c 文字列 [名前 [引数]] と終了状態" ;;
     env) what="export・unset・前置の代入と，子と孫への環境の受け渡し" ;;
     out) what="リダイレクトと，子と孫への出力の受け渡し (kernel32・libc28)" ;;
+    recipe) what="レシピの構文 (trap・kill・\$\$・set -e・( )・printf・cmp ほか) と伸びる表" ;;
+    scripts) what="Kbuild の台本が使う head・cat・expr・rm -r・ln・read・sort -n・set -x (rm -r は kernel32 の rmdir)" ;;
     esac
     cmp -s "tests/stage019/sh/$n.expect" "$out/sh-host/$n.out"
     report $? "host: $n.sh ($what) が dash と同じ出力を出す"
     cmp -s "tests/stage019/sh/$n.expect" "$out/sh/$n.out"
     report $? "stone: $n.sh ($what) が dash と同じ出力を出す"
 done
+cmp -s tests/stage019/sh/ln-stone.expect "$out/sh/ln-stone.out"
+report $? "stone: ディレクトリへ向けた ln -s は記号リンクが無いと言って状態 1 で終わる (ln-stone.sh)"
+
+section "bc1: timeconst.bc と bc の部分集合 (docs/stage019-linux.md 11.8 節)"
+
+# 期待はホストの GNU bc 1.07.1 で作った (tools/bc1.sh の頭の註)
+bc=tests/stage019/bc
+sh tools/bc1.sh host > /dev/null 2>&1
+report $? "host: bc1 をホストの cc で組む"
+sh tools/bc1.sh check-host "$out/bc-host" > /dev/null 2>&1
+sh tools/bc1.sh stone "$out/bc" > "$out/bc.log" 2>&1
+for n in arith syntax read stdin errors; do
+    case "$n" in
+    arith) what="多倍長の + - * / % ^ と比較・obase・折返し"; st=0 ;;
+    syntax) what="演算子の強さ・印字の規則・制御・関数・動的な有効範囲・halt"; st=0 ;;
+    read) what="read() と ibase"; st=0 ;;
+    stdin) what="ファイルの後に標準入力を台本として読む・quit"; st=0 ;;
+    errors) what="実行時の誤りの行を捨てて続け，状態 1 で終わる"; st=1 ;;
+    esac
+    for w in bc-host bc; do
+        case "$w" in bc-host) where=host ;; *) where=stone ;; esac
+        cmp -s "$bc/$n.expect" "$out/$w/$n.out" && [ "$(cat "$out/$w/$n.st")" = "$st" ]
+        report $? "$where: $n.bc ($what) が GNU bc と同じ出力を出す"
+    done
+done
+cmp -s "$bc/wrap30.expect" "$out/bc-host/wrap30.out" &&
+    cmp -s "$bc/wrap0.expect" "$out/bc-host/wrap0.out"
+report $? "host: BC_LINE_LENGTH を 30 と 0 にした折返しが GNU bc と同じ"
+if [ -f "$linux/kernel/time/timeconst.bc" ]; then
+    for w in bc-host bc; do
+        case "$w" in bc-host) where=host ;; *) where=stone ;; esac
+        ok=0
+        while read -r sum hz; do
+            [ "$(sha256sum < "$out/$w/timeconst-$hz.out" | cut -d' ' -f1)" = "$sum" ] &&
+                [ "$(cat "$out/$w/timeconst-$hz.st")" = 0 ] || ok=1
+        done < "$bc/timeconst.sha256"
+        [ "$ok" -eq 0 ]
+        report $? "$where: timeconst.bc の HZ 8 通りの出力が GNU bc と同じ (echo HZ | bc1 -q)"
+    done
+else
+    echo "skip Linux のソースが無い (sh tools/fetch.sh linux54)。**timeconst.bc は検査していない**"
+fi
 
 section "kernel30: 64 語を超える引数を子に渡す (docs/stage019-linux.md 9 章)"
 

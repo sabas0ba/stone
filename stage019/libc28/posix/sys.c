@@ -302,6 +302,10 @@ int unlink(char *path) {
   return wrap(sys_ecall(SYS_UNLINKAT, AT_FDCWD, (int)path, 0));
 }
 
+int rmdir(char *path) {
+  return wrap(sys_ecall(SYS_UNLINKAT, AT_FDCWD, (int)path, AT_REMOVEDIR));
+}
+
 int chdir(char *path) {
   return wrap(sys_ecall(SYS_CHDIR, (int)path, 0, 0));
 }

@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* read() と，引数のファイルの後に標準入力を読むこと (docs/stage019-linux.md
+ * 11.8)。標準入力は read.in。期待はホストの GNU bc 1.07.1 で作った。 */
+a = read()
+b = read()
+print "a=", a, " b=", b, " a*b=", a * b, "\n"
+ibase = 16
+c = read()
+ibase = A
+print "c=", c, "\n"
+d = read()
+print "d=", d, "\n"
+halt

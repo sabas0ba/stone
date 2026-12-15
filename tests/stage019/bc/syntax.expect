@@ -1,0 +1,139 @@
+-- print suppression
+4
+10
+5
+6
+-7
+0
+1
+-1
+3
+-- increment
+5
+7
+7
+5
+5
+10
+11
+11
+A
+11
+-- compound assignment
+25
+4
+2
+-6
+-7
+9
+9
+9
+-- precedence
+7
+4
+0
+26
+20
+3
+512
+1
+2
+1
+0
+0
+1
+1
+0
+1
+-- short circuit
+0
+0
+1
+0
+1
+3
+1
+4
+-- relational
+1
+1
+0
+0
+1
+1
+-- constants and ibase
+10
+15
+19
+190
+16
+16
+255
+127
+160
+10
+5
+2
+3
+10
+-- strings
+a	b"c\d
+e5f-6
+12
+bare\tstring\n
+multi
+line
+unknown escape
+-- comments and continuation
+4
+5
+-- control flow
+0
+1
+2
+0
+1
+1
+2
+2
+3
+4
+4
+5
+5
+0
+1
+3
+5
+6
+8
+9
+0
+1
+10
+11
+12
+13
+14
+16
+-- functions
+8
+7
+0
+18
+0
+265252859812191058636308480000000
+n=2
+n=1
+0
+0
+0
+-- dynamic scope
+7
+42
+10
+10
+-- redefinition
+5
+-- halt in a function
+stopping

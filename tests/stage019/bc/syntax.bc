@@ -1,0 +1,178 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* bc1 の構文と実行の規則 (docs/stage019-linux.md 11.8)。期待はホストの
+ * GNU bc 1.07.1 で作った (tools/bc1.sh の頭の註)。 */
+
+"-- print suppression
+"
+a = 3
+(a = 4)
+2 * a = 5
+a
+-a = 6
+a
+-(a = 7)
+!a = 0
+a
+!(a = 0)
+(-a = 1)
+a += 2
+a
+
+"-- increment
+"
+i = 5
+i++
+++i
+i--
+--i
+i
+ibase++
+ibase
+ibase--
+obase++
+obase--
+
+"-- compound assignment
+"
+a = 5; a ^= 2; a; a %= 7; a; a /= 2; a; a *= -3; a; a -= 1; a
+a = b = c = 9; a; b; c
+
+"-- precedence
+"
+1 + 2 * 3 ^ 2 ^ 2 % 5 - -4
+-2 ^ 2
+2 ^ -1
+2 * 3 + 4 * 5
+(2 + 3) * 4
+20 / 3 / 2
+2 ^ 3 ^ 2
+a = 2 < 3
+a
+1 < 2 < 3
+3 > 2 > 1
+!0 + 1
+!1 < 1
+1 && 0 || 1
+0 || 0 && 1
+!0 && !0
+
+"-- short circuit
+"
+z = 0
+0 && (z = 1); z
+1 || (z = 2); z
+1 && (z = 3); z
+0 || (z = 4); z
+
+"-- relational
+"
+-3 < 2; 3 <= 3; 3 >= 4; 3 != 3; 3 == 3; -5 > -6
+
+"-- constants and ibase
+"
+A; F; 1A; 1F0
+ibase = 16; 10
+10; FF; 7F; A0
+ibase = A
+10
+ibase = 2; 101; 2; 12
+ibase = 1010
+ibase
+
+"-- strings
+"
+print "a\tb\qc\\d\n"
+print "e", 5, "f", -6, "\n"
+print 1, 2, "\n"
+"bare\tstring\n"
+"
+multi
+line
+"
+print "unknown \x\yescape\n"
+
+"-- comments and continuation
+"
+y = 3 # hash comment
+y /* block
+comment */ + 1
+z = 4 \
++ 1
+z
+
+"-- control flow
+"
+for (i = 0; i < 3; i++) i
+for (;;) { j++; if (j == 3) continue; if (j > 5) break; j }
+for (k = 0; k < 2; ) k++
+while (m < 3) m += 1
+m
+if (1) 5
+if (0) 5 else 6
+if (0) 7 else
+8
+if (1)
+9
+while (n < 2)
+n++
+{ 10; 11 }; 12
+{
+13
+14 }
+if (0) { 15 } else if (1) { 16 } else { 17 }
+
+"-- functions
+"
+define f(x) {
+	return x * 2
+}
+f(4)
+define g(x, y) { return (x + y); }
+g(3, 4)
+define h()
+{
+	return
+}
+h()
+define p() { 18 }
+p()
+define r(n) {
+	if (n == 0) return 1
+	return n * r(n - 1)
+}
+r(30)
+define e(n) {
+	if (n) { print "n=", n, "\n"; e(n - 1); }
+}
+e(2)
+
+"-- dynamic scope
+"
+v = 10
+define getv() { return v }
+define local() {
+	auto v
+	v = 7
+	return getv()
+}
+define param(v) { return getv() }
+local()
+param(42)
+v
+getv()
+
+"-- redefinition
+"
+define f(x) { return x + 1 }
+f(4)
+
+"-- halt in a function
+"
+define stop() {
+	print "stopping\n"
+	halt
+	print "not reached\n"
+}
+stop()
+"not reached
+"

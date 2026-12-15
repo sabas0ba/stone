@@ -6,9 +6,19 @@
 #       我々のものに差し替える。KB18_NPP を与えると前処理を npp1 で行う (tools/kb18cc.sh)。
 #       KB18_NCC にドライバ ncc (ホスト版) の経路を与えると，gcc として kb18cc.sh の代わりに置く。
 #       KB18_MAKE を与えると make の代わりにそれを使う (mk21 のホスト版)
+#       KB18_SH に sh6 (ホスト版) の経路を与えると，PATH の先頭に置いた sh を
+#       それにし，SHELL=sh として回す (レシピも台本も sh6 が走らせる)。
+#       KB18_BC に bc1 (ホスト版) の経路を与えると bc をそれにする。KB18_SH を
+#       与えたときは環境を stone と同じく小さくして回す (env -i から始める。
+#       sh6 の環境の器は 32 KiB。docs/stage019-linux.md 11.9)
 #
 #   kb18.sh cmp <出力 1> <出力 2>
 #       2 つの出力の生成物と依存の記録を比べる
+#
+#   kb18.sh tree <出力 1> <出力 2>
+#       2 つの出力の木全体 (kb18/ を除く全てのファイル・ディレクトリ・記号
+#       リンク) の名前と種類と中身を比べる。中身は出力先の経路を置き換えて
+#       から比べる。片づけ損ねた一時ファイルや，作り損ねた物を見つける
 #
 # 道具の対応:
 #   gcc                      tools/kb18cc.sh (ホストの cpp と ncc1・nas1・nld1)
@@ -64,12 +74,34 @@ make_tools() {
     chmod +x "$d"/riscv32-stone-*
 }
 
+# make を走らせる。KB18_SH があれば sh・bc を差し替え，環境を小さくする
+mkrun() {
+    if [ -n "${KB18_SH:-}" ]; then
+        env -i PATH="$out/kb18/sh-bin:$PATH" HOME="${HOME:-/}" \
+            KB18_ROOT="$KB18_ROOT" KB18_BIN="$KB18_BIN" \
+            KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
+            KBUILD_BUILD_USER="$KBUILD_BUILD_USER" KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
+            "$mk" "$@" SHELL=sh
+    else
+        "$mk" "$@"
+    fi
+}
+
 run_build() {
     out=$1; target=$2; shift 2
     [ -x "$flexbin" ] || die "flex が無い (sh tools/kconfref.sh flex)"
     mkdir -p "$out"
     out=$(CDPATH='' cd -- "$out" && pwd)
     make_tools "$out/kb18/bin"
+    if [ -n "${KB18_SH:-}" ]; then
+        [ -x "$KB18_SH" ] || die "sh6 が無い: $KB18_SH"
+        mkdir -p "$out/kb18/sh-bin"
+        ln -sf "$KB18_SH" "$out/kb18/sh-bin/sh"
+        if [ -n "${KB18_BC:-}" ]; then
+            [ -x "$KB18_BC" ] || die "bc1 が無い: $KB18_BC"
+            ln -sf "$KB18_BC" "$out/kb18/sh-bin/bc"
+        fi
+    fi
     # make は KB18_MAKE で替えられる (mk21 のホスト版と GNU make を比べる。
     # docs/stage019-linux.md 10 章)
     mk=${KB18_MAKE:-make}
@@ -85,11 +117,11 @@ run_build() {
     set -- O="$out" ARCH=riscv CROSS_COMPILE="$out/kb18/bin/riscv32-stone-" \
         LEX="$flexbin" YACC=bison "$@"
     if [ ! -f "$out/.config" ]; then
-        "$mk" -C "$linux" "$@" "$target" > "$out/kb18/config.out" 2>&1 \
+        mkrun -C "$linux" "$@" "$target" > "$out/kb18/config.out" 2>&1 \
             || die "設定の目標が失敗した ($out/kb18/config.out)"
     fi
     # Image は arch/riscv/boot の objcopy -O binary (起動に使う。docs/stage018-ncc.md 17 章)
-    if "$mk" -k -C "$linux" "$@" V=1 vmlinux Image > "$out/kb18/build.out" 2>&1; then
+    if mkrun -k -C "$linux" "$@" V=1 vmlinux Image > "$out/kb18/build.out" 2>&1; then
         echo "kb18.sh: vmlinux と Image ができた ($out/vmlinux，$out/arch/riscv/boot/Image)"
     else
         echo "kb18.sh: vmlinux の目標が失敗した ($out/kb18/build.out)" >&2
@@ -127,6 +159,43 @@ compare() {
     [ "$bad" -eq 0 ]
 }
 
+# 木全体を比べる。名前と種類 (f・d・l) の一覧を比べ，両方にあるファイルの
+# 中身を出力先の経路を置き換えてから比べる。記号リンクは指す先を比べる
+tree() {
+    a=$(CDPATH='' cd -- "$1" && pwd)
+    b=$(CDPATH='' cd -- "$2" && pwd)
+    bad=0
+    la=$(listtree "$a")
+    lb=$(listtree "$b")
+    if [ "$la" != "$lb" ]; then
+        printf '%s\n' "$la" > "$b/kb18/tree-a.lst"
+        printf '%s\n' "$lb" > "$b/kb18/tree-b.lst"
+        diff "$b/kb18/tree-a.lst" "$b/kb18/tree-b.lst" | sed -n 's/^[<>] /名前か種類が違う: /p'
+        bad=$((bad + 1))
+    fi
+    n=0
+    for f in $(cd "$a" && find . -path ./kb18 -prune -o -type f -print | sort); do
+        n=$((n + 1))
+        [ -f "$b/$f" ] || continue
+        cmp -s "$a/$f" "$b/$f" && continue
+        [ "$(sed "s|$a|@|g" "$a/$f")" = "$(sed "s|$b|@|g" "$b/$f")" ] && continue
+        echo "違う: $f"
+        bad=$((bad + 1))
+    done
+    for f in $(cd "$a" && find . -path ./kb18 -prune -o -type l -print | sort); do
+        [ "$(readlink "$a/$f")" = "$(readlink "$b/$f" 2>/dev/null)" ] && continue
+        echo "指す先が違う: $f"
+        bad=$((bad + 1))
+    done
+    echo "kb18.sh: 木のファイル $n 個を比べ，違いが $bad 個"
+    [ "$bad" -eq 0 ]
+}
+
+listtree() {
+    (cd "$1" && find . -path ./kb18 -prune -o \( -type f -printf 'f %p\n' \) \
+        -o \( -type d -printf 'd %p\n' \) -o \( -type l -printf 'l %p\n' \) | sort)
+}
+
 squeeze() {
     tr -s ' \t' '  ' | sed 's/^ //; s/ $//; /^$/d'
 }
@@ -142,8 +211,12 @@ cmp)
     [ $# -eq 3 ] || die "cmp <出力 1> <出力 2>"
     compare "$2" "$3"
     ;;
+tree)
+    [ $# -eq 3 ] || die "tree <出力 1> <出力 2>"
+    tree "$2" "$3"
+    ;;
 *)
-    echo "usage: kb18.sh {run <出力> <設定の目標> [変数=値...] | cmp <出力 1> <出力 2>}" >&2
+    echo "usage: kb18.sh {run <出力> <設定の目標> [変数=値...] | cmp <出力 1> <出力 2> | tree <出力 1> <出力 2>}" >&2
     exit 2
     ;;
 esac
