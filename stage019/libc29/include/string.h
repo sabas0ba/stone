@@ -47,6 +47,9 @@ char *strerror(int e);
 /* C89 には無い (POSIX)。tcc が使うので第 4 部で足した。実体は
  * lib/misc15.c にある */
 char *strdup(char *s);
+/* 第 29 世代 (src/misc29.c) */
+char *strndup(char *s, size_t n);
+char *strsep(char **sp, char *delim);
 
 /* ---- 第 26 世代 (docs/stage017-gcc.md 8.15) ---- */
 char *strtok(char *s, char *sep);

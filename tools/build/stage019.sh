@@ -9,6 +9,7 @@
 #   libc27    環境変数を持つ libc (S3。10.5 節)
 #   kernel31  子へ環境を渡すカーネル (S3。10.5 節)
 #   libc28    spawnf と getpid を持つ libc (S4。11.5 節)
+#   libc29    Linux の補助プログラムが使う関数と見出しを持つ libc (S5。12 章)
 #   kernel32  標準入出力の位置を親子で共有し，spawn の追記と複製を受ける
 #             カーネル (S4。11.5 節)
 #   sh6       シェルの新しい世代 (S4。11 章)。stage017 の re2 を使う
@@ -99,16 +100,24 @@ kern19() {
     echo "built tmp/build/${1}.bin" >&2
 }
 
+# libc29 の部品 (libc28 の部品に src/misc29 を足したもの)
+LIBC29_PARTS="$LIBC27_PARTS src/misc29"
+
+# libc<世代> の部品を並べる
+libc_parts() {
+    if [ "$1" -ge 29 ]; then echo "$LIBC29_PARTS"; else echo "$LIBC27_PARTS"; fi
+}
+
 # libc<世代> の生成物の名前 (tmp/build からの相対) を並べる
 libc_outs() {
-    for f in $LIBC27_PARTS; do
+    for f in $(libc_parts "$1"); do
         echo "l$1_$(echo "$f" | tr / _).o"
     done
 }
 
 build_stage019() {
-    for g in 27 28; do
-        for f in $LIBC27_PARTS; do
+    for g in 27 28 29; do
+        for f in $(libc_parts "$g"); do
             n=$(echo "$f" | tr / _)
             step "l${g}_$n" "l${g}_$n.o" \
                 -- "stage019/libc$g/$f.c" "stage019/libc$g"/include/*.h \
@@ -156,7 +165,7 @@ build_stage019() {
 
 do_stage019() {
     # shellcheck disable=SC2046
-    run_stage stage019 $(libc_outs 27) $(libc_outs 28) \
+    run_stage stage019 $(libc_outs 27) $(libc_outs 28) $(libc_outs 29) \
         npp1 ncc mk21 re2_19.o sh6 bc1 kernel30.bin kernel31.bin kernel32.bin \
         -- stage019/npp1.c stage019/ncc.c stage019/mk21.c stage019/kernel30.c \
            stage019/kernel31.c stage019/kernel32.c stage019/sh6.c \
@@ -166,6 +175,8 @@ do_stage019() {
            stage019/libc27/src/*.c stage019/libc27/posix/*.c \
            stage019/libc28/include/*.h stage019/libc28/include/sys/*.h \
            stage019/libc28/src/*.c stage019/libc28/posix/*.c \
+           stage019/libc29/include/*.h stage019/libc29/include/sys/*.h \
+           stage019/libc29/src/*.c stage019/libc29/posix/*.c \
            tmp/build/stage018.stamp tools/build/stage019.sh tools/bundle.sh \
            tools/ld18.sh
 }

@@ -127,4 +127,11 @@ int getpagesize(void);
 char ***__environp(void);
 #define environ (*__environp())
 
+/* 選択肢の解析 (POSIX。第 29 世代。src/misc29.c) */
+extern char *optarg;
+extern int optind;
+extern int opterr;
+extern int optopt;
+int getopt(int argc, char **argv, char *optstring);
+
 #endif
