@@ -32,6 +32,11 @@
  *   getpid (172)  走っているプロセスの番号を返す。最初のプロセスが 1 で，
  *                 spawn のたびに 1 ずつ増やした番号を子に付ける (Linux と
  *                 同じ番号の syscall。番号を使い回さない)
+ *   rename (507)  a0 の経路の項目を a1 の経路へ移す。第 19 世代の S5 で
+ *                 足した (docs/stage019-linux.md 12.1)。RV32 の Linux に
+ *                 あるのは 5 引数の renameat2 (276) だけで，前置部の汎用の
+ *                 スタブは 3 引数までしか渡さないので，spawn と同じく独自の
+ *                 番号にした
  *
  * 以下は kernel31 の説明である。
  *
@@ -512,6 +517,8 @@ int urun(void);
  * 受ける。getpid は Linux と同じ番号である */
 #define SYS_SPAWN4    506
 #define SYS_GETPID    172
+/* 第 19 世代の S5 で足した。名前の付け替え (sys_rename) */
+#define SYS_RENAME    507
 #define SP_OAPP  1                      /* out を追記で開く */
 #define SP_EAPP  2                      /* err を追記で開く */
 #define SP_E1    4                      /* err が 0 なら fd 2 を親の fd 1 に */
@@ -548,6 +555,7 @@ int urun(void);
 #define ERANGE   34
 #define ENOSYS   38
 #define ENOTEMPTY 39
+#define ENAMETOOLONG 36
 
 /* unlinkat の flags (Linux と同じ値) */
 #define AT_REMOVEDIR 0x200
@@ -1300,19 +1308,10 @@ int rmdirent(int i) {
   return 0;
 }
 
-int sys_unlinkat(int dirfd, unsigned path, int flags) {
-  int i;
+/* ディレクトリでない項目 i を表から消す (unlinkat と rename が使う) */
+int dropent(int i) {
   unsigned e;
-  i = sfsfind((char *)path);
-  if (i < 0) return 0 - ENOENT;
-  if (i == 0) return 0 - EBUSY;                 /* ルートは消せない */
   e = ent(i);
-  /* AT_REMOVEDIR は空のディレクトリを消す (rmdir)。Kbuild の try-run が
-   * `rm -rf .tmp_$$` で作業用のディレクトリを片づけるのに要る
-   * (docs/stage019-linux.md 11.9) */
-  if (flags & AT_REMOVEDIR) return rmdirent(i);
-  /* ディレクトリは中身が残るので unlink では消さない (Linux と同じ) */
-  if (ld4(e + E_FLAG) & F_DIR) return 0 - EISDIR;
   if (inuse(i)) {
     /* まだ開いている。**名前と親だけ消して実体は残す。**
      * 経路からは引けなくなるが，その fd からは読み書きできる ——
@@ -1328,6 +1327,91 @@ int sys_unlinkat(int dirfd, unsigned path, int flags) {
     return 0;
   }
   freeent(i);
+  return 0;
+}
+
+int sys_unlinkat(int dirfd, unsigned path, int flags) {
+  int i;
+  unsigned e;
+  i = sfsfind((char *)path);
+  if (i < 0) return 0 - ENOENT;
+  if (i == 0) return 0 - EBUSY;                 /* ルートは消せない */
+  e = ent(i);
+  /* AT_REMOVEDIR は空のディレクトリを消す (rmdir)。Kbuild の try-run が
+   * `rm -rf .tmp_$$` で作業用のディレクトリを片づけるのに要る
+   * (docs/stage019-linux.md 11.9) */
+  if (flags & AT_REMOVEDIR) return rmdirent(i);
+  /* ディレクトリは中身が残るので unlink では消さない (Linux と同じ) */
+  if (ld4(e + E_FLAG) & F_DIR) return 0 - EISDIR;
+  return dropent(i);
+}
+
+/* 項目 old を経路 new へ移す (POSIX の rename)。項目の名前と親を書き換える
+ * だけで，データと更新時刻は動かさない。kconf1 と Kbuild の補助プログラムが
+ * 書き終えた一時ファイルを本来の名前へ置くのに使う。
+ *
+ * new が既にあるとき:
+ *   old と同じ項目        何もしない
+ *   old がファイル        new がファイルなら消してから移す (開いていれば
+ *                         unlinkat と同じく実体を残す)。ディレクトリなら EISDIR
+ *   old がディレクトリ    new が空のディレクトリなら消してから移す
+ *                         (rmdirent の断り方に従う)。ファイルなら ENOTDIR
+ *
+ * 断る場合 (上のほか):
+ *   old が無い                       ENOENT
+ *   old がルート                     EBUSY
+ *   new の親が無い                   ENOENT
+ *   new の親がディレクトリでない     ENOTDIR
+ *   new の最後の段が . か ..         EINVAL
+ *   new の最後の段が長すぎる         ENAMETOOLONG
+ *   ディレクトリを自分の下へ移す     EINVAL
+ *
+ * 置き換えは 1 つの syscall の中で終わるので，途中の状態を他のプロセスが
+ * 見ることは無い (POSIX の「new は常にどちらかを指す」) */
+int sys_rename(unsigned oldp, unsigned newp) {
+  int i;
+  int j;
+  int par;
+  int a;
+  int k;
+  int r;
+  char *nm;
+  int nn;
+  unsigned e;
+  i = sfsfind((char *)oldp);
+  if (i < 0) return 0 - ENOENT;
+  if (i == 0) return 0 - EBUSY;
+  par = walk((char *)newp, 1, &nm, &nn);
+  if (par < 0) return 0 - ENOENT;
+  if (nn == 0) return 0 - ENOENT;
+  if (nn > NAMEMAX) return 0 - ENAMETOOLONG;
+  if (nn == 1 && nm[0] == '.') return 0 - EINVAL;
+  if (nn == 2 && nm[0] == '.' && nm[1] == '.') return 0 - EINVAL;
+  if ((ld4(ent(par) + E_FLAG) & F_DIR) == 0) return 0 - ENOTDIR;
+  e = ent(i);
+  if (ld4(e + E_FLAG) & F_DIR) {
+    /* 移す先の親から根まで辿り，i を通るなら自分の下である */
+    a = par;
+    while (a != 0) {
+      if (a == i) return 0 - EINVAL;
+      a = (int)ld4(ent(a) + E_PAR);
+    }
+  }
+  j = childof(par, nm, nn);
+  if (j == i) return 0;
+  if (j >= 0) {
+    if (ld4(e + E_FLAG) & F_DIR) {
+      if ((ld4(ent(j) + E_FLAG) & F_DIR) == 0) return 0 - ENOTDIR;
+      r = rmdirent(j);
+      if (r < 0) return r;
+    } else {
+      if (ld4(ent(j) + E_FLAG) & F_DIR) return 0 - EISDIR;
+      dropent(j);
+    }
+  }
+  for (k = 0; k < nn; k++) *(char *)(e + E_NAME + k) = nm[k];
+  *(char *)(e + E_NAME + k) = 0;
+  st4(e + E_PAR, (unsigned)par);
   return 0;
 }
 
@@ -1867,6 +1951,7 @@ int ktrap(void) {
   else if (n == SYS_GETDENTS) r = sys_getdents64((int)tf[9], tf[10], (int)tf[11]);
   else if (n == SYS_MKDIRAT) r = sys_mkdirat((int)tf[9], tf[10], (int)tf[11]);
   else if (n == SYS_UNLINKAT) r = sys_unlinkat((int)tf[9], tf[10], (int)tf[11]);
+  else if (n == SYS_RENAME) r = sys_rename(tf[9], tf[10]);
   else if (n == SYS_CHDIR) r = sys_chdir(tf[9]);
   else if (n == SYS_GETCWD) r = sys_getcwd(tf[9], (int)tf[10]);
   else if (n == SYS_STATAT) r = sys_statat((int)tf[9], tf[10], tf[11]);
