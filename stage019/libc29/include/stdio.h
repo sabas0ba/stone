@@ -142,5 +142,11 @@ FILE *freopen(char *path, char *mode, FILE *f);
 
 /* 第 29 世代 (src/misc29.c) */
 void perror(char *s);
+/* 第 29 世代 (posix/sys29.c)。rename は kernel32 の rename (507) を包む。
+ * popen と pclose は命令の入出力を一時ファイルで中継する ("r" の命令は
+ * popen の中で終わり，"w" の命令は pclose で走る。sys29.c の註) */
+int rename(char *oldpath, char *newpath);
+FILE *popen(char *cmd, char *mode);
+int pclose(FILE *f);
 
 #endif

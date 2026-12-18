@@ -1,0 +1,41 @@
+rename a b -> 0 0
+  a: none
+  b: [alpha]
+rename b c -> 0 0
+  b: none
+  c: [alpha]
+rename c c -> 0 0
+  c: [alpha]
+rename nosuch x -> -1 ENOENT
+rename c nodir/x -> -1 ENOENT
+rename c d -> -1 EISDIR
+rename d c -> -1 ENOTDIR
+rename d d/sub -> -1 EINVAL
+rename d e -> -1 ENOTEMPTY
+rename c d/c2 -> 0 0
+  d/c2: [alpha]
+rename d/c2 c -> 0 0
+rename d g -> 0 0
+rename g h -> 0 0
+rename e h/e -> 0 0
+  h/e/f: [phi]
+rename h/e e -> 0 0
+  e/f: [phi]
+rename new old -> 0 0
+open fd [kept]
+  old: [fresh]
+popen r [one
+two
+] 768
+popen r empty -1 0
+popen w 1280
+  wout: [to cat
+]
+popen bad mode NULL EINVAL
+mmap ok [0123456789]
+mmap written [X123456789]
+file pos after mmap: next 1
+mmap long [0123456789] 0 0
+mmap off 4 failed EINVAL
+  mm: [0123456789]
+mmap anon 0 0
