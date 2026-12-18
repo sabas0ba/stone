@@ -639,7 +639,7 @@ DST が既にあるディレクトリなら中に SRC の最後の成分の名�
 | mktemp・date | gen_initramfs_list.sh (`date -d`) |
 | find | firmware_loader の Makefile |
 
-**補助プログラムが使う libc。** libc28 に無いもの: `popen`・`pclose`，`rename` (kernel32 にも無い)，`getopt`・`optarg`・`optind`，`perror`，`strndup`，`strsep`，`PATH_MAX`，`S_IFLNK`・`S_IFCHR`・`S_IFBLK`・`S_IFIFO`・`S_IFSOCK`，`mmap` (modpost・file2alias はファイルを `PROT_WRITE`・`MAP_PRIVATE` で写す)，見出しの `elf.h`・`netinet/in.h`・`stdbool.h`。
+**補助プログラムが使う libc。** libc28 に無いもの: `popen`・`pclose`，`rename` (kernel32 にも無い)，`getopt`・`optarg`・`optind`，`perror`，`strndup`，`strsep`，`S_IFLNK`・`S_IFCHR`・`S_IFBLK`・`S_IFIFO`・`S_IFSOCK`，`mmap` (modpost・file2alias はファイルを `PROT_WRITE`・`MAP_PRIVATE` で写す)，見出しの `elf.h`・`netinet/in.h`・`stdbool.h`。
 
 **補助プログラムが使う構文。** 各単位を libc28 の見出しで前処理し，最上位の宣言・定義ごとに cc15as にかけた。cc15as が断ったのは指示付きの初期化子 (gen_init_cpio の 2 つの表，modpost の `export_list`・`sectioncheck`) と typeof (file2alias の 17 個の関数。`DEF_FIELD` の形) だけである。そのほかに断ったものは libc の不足 (上の `S_IF*` と `getopt`) による。
 
