@@ -52,6 +52,12 @@
 #      (head・cat・expr・rm -r・ln・read・sort -n・set -x) が dash と同じであり，
 #      stone の上ではディレクトリへ向けた ln -s が誤りになること (同 11.9 節)
 #
+# S5 (stone の上の Kbuild。同 12 章) で見るのは
+#
+#  18. libc29 の getopt・strndup・strsep・S_IF*・stdbool.h が，cc15at で訳した
+#      検査のプログラムを kernel32 の上で走らせて，ホストの glibc と同じ結果を
+#      出すこと。perror が標準エラーに書くこと
+#
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
 # (3・4) は行の中の空白の量だけ詰める。
@@ -365,5 +371,32 @@ report $? "kernel30: 101 語の引数で起動した ncc が答える"
 OS18_KERNEL=kernel29.bin sh tools/os18.sh run "$argroot" "$out/args/k29"
 ! grep -q '^4.6.4' "$out/args/k29.console" && ! grep -q '^rc args 0$' "$out/args/k29.console"
 report $? "kernel29: 同じ起動は通らない (上限 64 語。比べる基準)"
+
+
+section "libc29: Linux の補助プログラムが使う関数 (docs/stage019-linux.md 12 章)"
+
+# getopt・strndup・strsep・perror・S_IF*・stdbool.h を cc15at で訳し，libc29 と
+# リンクして kernel32 の上で走らせる。期待 (l29x.want) はホストの glibc で
+# POSIXLY_CORRECT にして走らせた標準出力と同じである (perror は標準エラー)
+l29=$out/l29
+rm -rf "$l29"
+mkdir -p "$l29/root"
+sh tools/bundle.sh stage019/libc29/include/*.h \
+        "sys/time.h=stage019/libc29/include/sys/time.h" \
+        "sys/times.h=stage019/libc29/include/sys/times.h" \
+        "sys/stat.h=stage019/libc29/include/sys/stat.h" \
+        "sys/types.h=stage019/libc29/include/sys/types.h" \
+        tests/stage019/user/l29x.c \
+    | sh tools/env.sh qemu tmp/build/pp16.bin > "$l29/l29x.i" \
+    && sh tools/env.sh qemu tmp/build/cc15at.bin < "$l29/l29x.i" > "$l29/l29x.o" \
+    && sh tools/ld18.sh -o "$l29/root/l29x" -L tmp/build/l29_*.o tmp/build/rt64.o \
+        tmp/build/rtfp.o -N "$l29/l29x.o" > "$l29/ld.log" 2>&1
+report $? "libc29: 検査のプログラムを cc15at で訳し libc29 とリンクできる"
+printf 'l29x > l29x.out\n' > "$l29/root/go.sh"
+OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$l29/root" "$l29/res"
+cmp -s tests/stage019/user/l29x.want "$l29/res/l29x.out"
+report $? "libc29: getopt・strndup・strsep・S_IF* の結果がホストの glibc と一致する (kernel32)"
+grep -q '^perror: error 2' "$l29/res.console"
+report $? "libc29: perror が標準エラーに接頭辞と errno の文を書く"
 
 summary

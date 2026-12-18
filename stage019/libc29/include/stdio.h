@@ -140,4 +140,7 @@ int fileno(FILE *f);
 /* 同じ FILE の枠で開き直す。前の記述子は閉じる */
 FILE *freopen(char *path, char *mode, FILE *f);
 
+/* 第 29 世代 (src/misc29.c) */
+void perror(char *s);
+
 #endif

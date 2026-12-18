@@ -1,0 +1,16 @@
+strndup abc 3
+strndup ab
+strsep [a]
+strsep [b]
+strsep []
+strsep [c]
+stat 10000 20000 60000 120000 140000 1
+getopt a -
+getopt b -
+getopt o out
+getopt c foo
+getopt ? -
+optind 6 -
+getopt2 a
+optind2 3 -b
+getopt3 : o
