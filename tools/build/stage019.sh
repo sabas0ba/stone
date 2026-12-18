@@ -20,6 +20,14 @@
 # sh6・bc1 は libc28 とリンクする。kernel30〜kernel32 は kernel29 と同じ手順 (cc15p と
 # ld16。前置部は 'K') で組む
 
+# libc29 で足した下の階層の見出し (sys/mman.h・netinet/in.h)
+libc_more_headers() {
+    if [ "$1" -ge 29 ]; then
+        echo "sys/mman.h=stage019/libc$1/include/sys/mman.h"
+        echo "netinet/in.h=stage019/libc$1/include/netinet/in.h"
+    fi
+}
+
 # libc<世代> の見出しを前処理器へ渡す形で並べる。最後の引数が翻訳単位で，
 # その前に足した見出しは #include "..." で参照できる
 libc_headers() {
@@ -30,6 +38,7 @@ libc_headers() {
         "sys/times.h=stage019/libc$g/include/sys/times.h" \
         "sys/stat.h=stage019/libc$g/include/sys/stat.h" \
         "sys/types.h=stage019/libc$g/include/sys/types.h" \
+        $(libc_more_headers "$g") \
         "$@"
 }
 
@@ -100,8 +109,8 @@ kern19() {
     echo "built tmp/build/${1}.bin" >&2
 }
 
-# libc29 の部品 (libc28 の部品に src/misc29 を足したもの)
-LIBC29_PARTS="$LIBC27_PARTS src/misc29"
+# libc29 の部品 (libc28 の部品に src/misc29 と posix/sys29 を足したもの)
+LIBC29_PARTS="$LIBC27_PARTS src/misc29 posix/sys29"
 
 # libc<世代> の部品を並べる
 libc_parts() {
@@ -176,6 +185,7 @@ do_stage019() {
            stage019/libc28/include/*.h stage019/libc28/include/sys/*.h \
            stage019/libc28/src/*.c stage019/libc28/posix/*.c \
            stage019/libc29/include/*.h stage019/libc29/include/sys/*.h \
+           stage019/libc29/include/netinet/*.h \
            stage019/libc29/src/*.c stage019/libc29/posix/*.c \
            tmp/build/stage018.stamp tools/build/stage019.sh tools/bundle.sh \
            tools/ld18.sh
