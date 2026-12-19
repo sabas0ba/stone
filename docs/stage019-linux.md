@@ -168,7 +168,7 @@ Stage 18 で，ホストから駆動した Kbuild が我々の道具 (ncc1・nas
 | make | GNU make | mk の新しい世代 (Kbuild が使う GNU make の部分集合) |
 | sh と小道具 | bash・coreutils | sh の新しい世代と，echo・rm・mkdir・printf・cat・sed・head・mv・ln・grep・expr・wc・getconf・bc |
 | 設定 | 上流の conf (flex / bison) | kconf1 (4 章) を stone の cc で組む |
-| Linux の補助プログラム | ホストの cc | fixdep・mk_elfconfig・modpost・gen_init_cpio・gen_crc32table を stone の cc (cc15as + libc26) で組む。dtc は組まない (5.3) |
+| Linux の補助プログラム | ホストの cc | fixdep・mk_elfconfig・modpost・gen_init_cpio・gen_crc32table を stone の cc (cc15at と libc。12 章) で組む。dtc は組まない (5.3) |
 | 駆動 | kb18cc.sh (ホストの sh) | gcc の命令行を受けるドライバ `ncc` (stage018-ncc.md 3 章) |
 
 ### 7.1 測ったこと
@@ -580,7 +580,7 @@ Kbuild のレシピ (`$(SHELL) -c`) と sh で起動される台本 (11.1 の 7 
 | `ln -s SRC DST` (SRC がファイル) | 記号リンク | 複写 |
 | `ln -s SRC DST` (SRC がディレクトリ) | 記号リンク | 作らず，`sfs2 has no symbolic links` を出して状態 1 |
 
-DST が既にあるディレクトリなら中に SRC の最後の成分の名前で作る (`-n` なら DST の記号リンクを辿らない)。DST が既にあれば，`-f` で消してから作り，`-f` が無ければ状態 1 である。Kbuild は O= で組むときに `ln -fsn $(srctree) source` を走らせるので，stone の上で O= の組立は止まる。stone の上で Kbuild をどこに組むかは S5 で決める。
+DST が既にあるディレクトリなら中に SRC の最後の成分の名前で作る (`-n` なら DST の記号リンクを辿らない)。DST が既にあれば，`-f` で消してから作り，`-f` が無ければ状態 1 である。Kbuild は O= で組むときに `ln -fsn $(srctree) source` を走らせるので，stone の上で O= の組立は止まる。stone の上では木の中で組む (12.1)。
 
 **kernel32・libc28。** `rm -r` のために，unlinkat (35) に `AT_REMOVEDIR` (0x200) を足した。空のディレクトリだけを消す。
 
@@ -607,3 +607,165 @@ DST が既にあるディレクトリなら中に SRC の最後の成分の名�
 | checksyscalls.sh | 前処理器の `#warning` を比べる | mk21 とホストの sh で回したものと同じ警告が同じ行で出る |
 | 台本が使う道具と組込み | tests/stage019/sh/scripts.sh (head・cat・expr・rm -r・ln・read・sort・set -x) を dash の出力と比べる | ホスト版・stone の上 (kernel32) とも一致。既存の 4 本も両方で一致 |
 | stone の ln -s | tests/stage019/sh/ln-stone.sh (期待は手で書いた) | ディレクトリへ向けた `ln -s` は状態 1 で作らない |
+
+## 12. S5: 設定と Linux の補助プログラムを stone で組む (2026-12-17〜)
+
+### 12.1 決めたこと (2026-12-17)
+
+| 項目 | 決定 |
+|---|---|
+| 範囲 | 7.2 の表どおり。設定の目標と `vmlinux`・`Image` の目標を stone の中で通し，ホストの GNU make とホストの cpp で組んだ基準と一致させる。起動は S6 で見る |
+| 組む場所 | ソースの木の中で組む (O= を使わない)。O= の組立は `ln -fsn $(srctree) source` で止まる (11.9) |
+| 補助プログラム | 上流の補助プログラムを，stone の上の HOSTCC の駆動で上流の Makefile どおりに組む |
+| 設定 | 上流の `conf` は flex / bison の生成物から組むので，stone の上では `conf` の代わりに kconf1 (4 章) を置く。上流の Kbuild からの逸脱である |
+| dtc | 組まない (5.3)。make の命令行に `CONFIG_DTC=` を渡す。比べる基準も同じ逸脱で組む |
+| 補助プログラムを訳す cc | cc15 の第 46 世代 `cc15at` (12.3) |
+
+`tools/kb18.sh run` は `KB18_INTREE` を与えると木の中で組む。最初の回に上流の木 (`.git` を除く) を `<出力>` へ写し，そこで `make -C` する。2 回目からは写した木で続きを組む。
+
+### 12.2 測ったこと (2026-12-17)
+
+**木の中の基準。** GNU make とホストの cpp で木の中に組んだものと，mk21・ncc・sh6・bc1 のホスト版で木の中に組んだものを `kb18.sh cmp` で比べ，1,275 個がすべて一致した。
+
+**詰めるもの。** 基準の組立が開いたファイルは，木の元のファイル 3,057 個 (22 MB)，ディレクトリ 1,379 個，生成物 1,500 個 (36 MB) である。経路は最長 62 字，名前は最長 24 字。項目は約 6,000 個，像は道具を除いて約 60 MB になり，`tools/os18.sh` の 64 MiB の像には収まらない。
+
+**外部の命令。** sh6 の組込みに無く，stone に要るもの:
+
+| 命令 | 使うところ |
+|---|---|
+| sed | SUBARCH，asm-offsets，ksymtab，行末の空白。sed3 は `-n` と `-e` を続けた `-ne` を受けず，asm-offsets の台本を `unterminated [` で断る |
+| cut | `cut -b -64` (mkcompile_h) |
+| sha1sum・tail | check-atomics.sh |
+| mktemp・date | gen_initramfs_list.sh (`date -d`) |
+| find | firmware_loader の Makefile |
+
+**補助プログラムが使う libc。** libc28 に無いもの: `popen`・`pclose`，`rename` (kernel32 にも無い)，`getopt`・`optarg`・`optind`，`perror`，`strndup`，`strsep`，`vprintf` (fixdep)，`S_IFLNK`・`S_IFCHR`・`S_IFBLK`・`S_IFIFO`・`S_IFSOCK`，`mmap` (modpost・file2alias はファイルを `PROT_WRITE`・`MAP_PRIVATE` で写す)，見出しの `elf.h`・`netinet/in.h`・`stdbool.h`・`stdint.h` (file2alias・sumversion)。libc28 の `sscanf` は `%d` しか読まず，gen_init_cpio が一覧の行を読む `%s`・`%o`・`%u`・`%c`・`%n` と幅を読まない。
+
+**補助プログラムが使う構文。** 各単位を libc28 の見出しで前処理し，最上位の宣言・定義ごとに cc15as にかけた。cc15as が断ったのは指示付きの初期化子 (gen_init_cpio の 2 つの表，modpost の `export_list`・`sectioncheck`) と typeof (file2alias の 17 個の関数。`DEF_FIELD` の形) だけである。そのほかに断ったものは libc の不足 (上の `S_IF*` と `getopt`) による。
+
+**stone の上の速さ。** kernel30 の上で ncc が `init/main.o` を組むのに起動の分を除いて約 110 秒かかり，うち約 80 秒が `-E` (1.95 MB の `.i`) である。ホスト版の npp1 は同じ単位を 0.19 秒で前処理する。この単位で npp1 は `openat` を 7,840 回呼び，5,423 回は探索の経路で見つからず，583 個の見出しを計 2,417 回開く。Kbuild が gcc で組む単位は 386 個あり，同じ割合なら全体で約 11 時間かかる。sh6 の起動は 1 回約 0.06 秒，レシピは約 4,000 回である。
+
+### 12.3 cc15at
+
+cc15as に指示付きの初期化子と `typeof` を足し，大きな整数リテラルを正しく読むようにした世代である ([stage015/cc15at.md](../stage015/cc15at.md))。10 進の整数リテラルは 2^64 - 1 (20 桁) まで読み，64 bit に収まらない 10 進・16 進の整数リテラルは拒む。上流の補助プログラムは書き換えずに組む。
+
+| 単位 | 最上位の項目 | cc15at が断るもの | 理由 |
+|---|---|---|---|
+| fixdep | 157 | 0 | |
+| mk_elfconfig | 162 | 0 | |
+| gen_crc32table | 55 | 0 | |
+| sumversion | 260 | 0 | |
+| file2alias | 358 | 0 | |
+| modpost | 355 | 1 | `main` (`getopt`) |
+| gen_init_cpio | 173 | 5 | `S_IF*` の 3 つ (`cpio_mkslink`・`generic_type_table`・`cpio_mknod`) と，それを呼ぶ `cpio_mkgeneric_line`，`main` (`getopt`) |
+
+断るものはすべて libc の不足による。`S_IF*` を数で，`getopt` を宣言で補うと，gen_init_cpio と modpost は単位全体が通る。
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| 固定点 | cc15as → cc15at0 → cc15at，cc15at で自分を訳し直す | 一致 |
+| ビルドチェーン | `tmp/build/` の 258 個の `.i` を cc15as と cc15at で訳す | 258 個すべて同じ `.o` |
+| 値 | `tools/diff17.sh` の probe desig・typeofx・biglit をホストの gcc と比べる。biglit2・biglit3 (64 bit に収まらないリテラル) はホストも誤りにすることを見る | 一致 |
+
+### 12.4 進め方 (2026-12-18)
+
+| 段 | 内容 | 終わりの判定 |
+|---|---|---|
+| 1 | cc15at | 12.3 |
+| 2 | libc と kernel に 12.2 の不足を足す。cc15at とリンカを stone の OS のコマンドにし，HOSTCC の駆動を置く。kconf1 を stone の上で組む。sed の新しい世代と cut・sha1sum・tail・mktemp・date・find | 各道具がホスト版と同じ出力を出す |
+| 3 | 補助プログラムを stone の上で組む | ホストで組んだものと同じ出力を出す |
+| 4 | Kbuild 全体を stone の上で回す | 設定の目標と `vmlinux`・`Image` が通り，木の中の基準と `kb18.sh cmp`・`kb18.sh tree` で一致する |
+
+未決: npp1 を速くするか (見出しの二重読込みの防止 (include guard) と探索の結果の記憶) は段 4 の前に決める。
+
+### 12.5 libc29 と kernel32 の rename (段 2)
+
+libc29 は libc28 に 12.2 の不足を足した世代である。
+
+| 項目 | 決定 |
+|---|---|
+| `rename` | kernel32 に stone 独自の呼出し 507 を足す。kernel32 の呼出しは引数 3 つまでで，RV32 の Linux の番号は引数 5 つの `renameat2` しか持たないため。既存の名前が行き先にあれば，ファイルは消し (開いていれば消去済みの印を付け)，ディレクトリは空のときだけ置き換える。ディレクトリを自分の下へ動かすのは `EINVAL`。データと更新時刻は変えない |
+| `popen`・`pclose` | パイプが無いので一時ファイル `/tmp.popen.<pid>.<番号>` で中継する。`"r"` は `popen` の中で `/bin/sh -c` を走らせ終え，出力を読ませる。`"w"` は書かれたものを `pclose` で命令の入力にして走らせる。`pclose` は終了コードを 256 倍した値を返し，`/bin/sh` を起動できなければコードは 127 |
+| `mmap`・`munmap` | `MAP_PRIVATE` だけを受け，領域を確保してファイルの内容を写す (`MAP_ANONYMOUS` は 0 で埋める)。`off` は 4096 の倍数でなければ `EINVAL`。ファイルの位置は戻す。`MAP_SHARED` は `EINVAL` |
+| `elf.h` | System V ABI の値で書く。32・64 ビットの見出し・節・記号・再配置の型と，補助プログラムが使う定数とマクロ |
+| `netinet/in.h` | `htonl`・`ntohl`・`htons`・`ntohs` をバイトの入替えのマクロで置く |
+| `sscanf`・`vsscanf` | C89 の書式を読む: 変換 `d`・`i`・`u`・`o`・`x`・`X`・`s`・`c`・`n`・`%`・`[...]`，`*`，幅，長さの `h`・`l`。浮動小数点は読まない。最初の変換の前に入力が尽きれば `EOF` |
+| そのほか | `getopt`・`optarg`・`optind`・`opterr`・`optopt`，`strndup`，`strsep`，`perror`，`vprintf`，`S_IF*`，`stdbool.h`，`stdint.h` (`inttypes.h` はこれを読む) |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| 値 | `elf.h`・`netinet/in.h` の定数・大きさ・位置を出す probe (156 行) を，cc15at と libc29 で組んで kernel32 の上で走らせ，ホストの gcc と glibc の出力と比べる | 一致 |
+| 振舞い | `rename`・`popen`・`mmap` の各場合を出すプログラムを同じく比べる。一時ファイルが残らないこと | 一致，残らない |
+| kconf1 | cc15at と libc29 で訳してリンクする | 未定義の記号なし (走らせるのは段 2 の残り) |
+| 既存の検査 | `tests/stage019/test.sh` 全体 (kernel32 を変えたため) | 78 件すべて成功 |
+
+### 12.6 HOSTCC の駆動 hcc (段 2)
+
+stone の上で Kbuild の `HOSTCC` に置く駆動である (`stage019/hcc.c`)。Kbuild が補助プログラムを組む gcc の命令行をそのまま受け，stone の OS のコマンドを順に起動する。
+
+| 項目 | 決定 |
+|---|---|
+| 置き場 | 駆動は `/bin/hcc`。道具と libc29 は `/lib/hcc` (環境変数 `HCC_LIB` で変える) の下に `npp1`・`cc15at`・`ld17`・`include/`・`obj/` として置く。`tools/hcc19.sh root <root>` が置く |
+| 前処理 | npp1 に `-nostdinc -isystem /lib/hcc/include` を与える。処理系が前もって定義するマクロは渡さない |
+| 訳し | cc15at を ld16 で `E` の前置部と組み直した OS のコマンド (`cc15atcmd`。stage017 の cmdlink と同じ方法)。入力の終わりを 004 で知るので，hcc が npp1 の出力の末尾に足す |
+| 結合 | `ld17cmd`。`obj/` にある libc29 の部品 (`l29_src_morecore.o` を除く。`posix_morecore` と名前がぶつかる) と `rt64.o`・`rtfp.o` を名前の順に先に並べ，命令行の `.o` と訳した `.o` を後に並べる。ld17 は渡したものをすべて組む |
+| 受ける命令行 | `-c`，`-E`，`-o`，`.c` と `.o` の混ざった結合，`-I`・`-isystem`・`-iquote`・`-include`・`-D`・`-U`，`-Wp,-MMD,<f>`・`-Wp,-MD,<f>`・`-MD`・`-MMD`・`-MF`・`-MT`。`-W*`・`-O*`・`-f*`・`-std=`・`-g` などは読み捨てる。`-x` は `c` だけを受け，ほかの言語は誤り (`scripts/gcc-plugin.sh` の C++ の確かめを通さない)。`-S` と `-l` は誤り |
+| 依存の記録 | 目標は gcc と同じく，`-c` と `-E` では出力の名前，結合では入力の名前の `.o` (ディレクトリを除く) |
+| 誤り | cc15at か ld17 が失敗したら，それが出力に書いた診断を標準エラーへ写し，出力を消す |
+| 中間のファイル | 出力の名前に `.hcc.<番号>.i`・`.hcc.<番号>.o`・`.hcc.ld` を足した所に置き，終わりに消す。出力が `/dev/` の下にある時と出力の無い時は作業の場所の `hcc-tmp-<pid>` を使う |
+| 問合せ | `--version`・`-dumpversion`・`-print-file-name=`・`-v` に答える |
+| `HOST_ELFCLASS` | stone は ILP32 なので，mk_elfconfig は `ELFCLASS32` を出す。5.4 の `scripts/mod` はこの値を使わない。木の中の基準との違いはこの 1 行だけとして扱う |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| hcc | 二つの単位を `-c` で訳して結合したもの，二つの `.c` から直に結合したものを kernel32 の上で走らせ，ホストの gcc と glibc の出力と比べる (`sscanf`・`vprintf`・`stdint.h`) | 一致 |
+| 依存の記録 | `-Wp,-MMD` の `.d` を gcc のものと比べる | 一致 |
+| cc15atcmd | stone の上の hcc が訳した `.o` を，同じ `.i` を素の実行の cc15at で訳したものと比べる | 一致 |
+| 補助プログラム | fixdep・mk_elfconfig・modpost (3 単位)・gen_init_cpio を stone の上で Kbuild の命令行のまま組み，Kbuild がホストの gcc で組んだものと同じ入力で走らせて比べる (fixdep の `.cmd`，gen_init_cpio の既定の一覧の cpio，modpost の `vmlinux.o` の `Module.symvers` と診断，mk_elfconfig の `elfconfig.h`) | 一致。`elfconfig.h` は `HOST_ELFCLASS` の 1 行だけ違う |
+| 速さ | 上の 7 単位を stone の上で組んで走らせる | 起動を含めて約 1 分 |
+| 既存の検査 | `tests/stage019/test.sh` 全体 | 91 件すべて成功 |
+
+### 12.7 kconf1 を stone の上で回す (段 2)
+
+kconf1 は Kconfig の `$(shell,...)` を `popen` で `/bin/sh -c` に渡す (12.5)。stone の上ではその `/bin/sh` を sh6 にする。rv32-stone の allnoconfig は `$(shell,...)` を 34 回呼び，`scripts/` の下の台本 (gcc-version.sh・cc-can-link.sh・tools-support-relr.sh など) を名前で起動する。
+
+**sh6 の第 3 段。**
+
+| 項目 | 決定 |
+|---|---|
+| 台本の実行 | カーネルは ELF でないファイルの spawn を `ENOEXEC` で断り，`#!` を見ない。sh6 はそのときファイルの先頭 255 バイトを読み，`#!` があればその解釈系と行の残り (1 つの引数) で，無ければ `/bin/sh` で走らせる。ホスト版も execve が `ENOEXEC` のとき `/bin/sh` で走らせる |
+| `set -u` | 読み捨てる (`#!/bin/sh -eu` の `-u`) |
+| `command` | `-v`・`-p`・`--`。`-v` は組込み・道具・関数の名前ならその名前を，`/` を含む名前なら実行できるときその名前を出す。ほかの名前は，ホスト版は PATH で探した経路を出し，stone は名前をファイルとして見る (探さない)。見つからなければ状態 127。`-v` が無ければ命令を走らせる |
+| `env` | `-i` (`-`)・`-u 名前`・`--`・`名前=値`。命令が無ければ環境を出し，あれば変えた環境で走らせる。終われば元の環境に戻す。知らない選択肢は状態 125 |
+| `tail` | `-n N`・`-nN`・`-N`・`+N`・`-n +N`・`--`。ファイルか `-` (標準入力) |
+| `mktemp` | `-d`・`-q`・`-t`・型紙。既定は `${TMPDIR:-/tmp}/tmp.XXXXXXXXXX`。X は 3 つ以上。ファイルは `O_EXCL`，ディレクトリは 0700 で作り，`EEXIST` なら名前を変えて 100 回まで試す |
+| `tr` | 範囲 (`A-Z` など) を展開する |
+| `chmod` | ホスト版は 8 進の数の mode を当てる。stone は何もしない (sfs2 に mode は無い) |
+| 一時ファイル | stone の上の here-doc・パイプ・コマンド置換の一時ファイルは `/tmp.sh6.<pid>.<番号>`。台本から起動した入れ子の sh6 と名前が重ならない。here-doc のものはつなぎ替えを戻すときに消す |
+
+**kconf1 の root。** `tools/kconf19.sh root <root> <srctree> <CROSS_COMPILE>` が置く。
+
+| 項目 | 決定 |
+|---|---|
+| 置くもの | sh6 (`/bin/sh`)，hcc (12.6)，ncc の道具 (`/lib/ncc`)，`<CROSS_COMPILE>` の gcc・ld・nm・objcopy・objdump (`/lib/ncc` の道具を起動する台本)，`Kconfig*` のすべてと，それが `$(srctree)/scripts/` で呼ぶ台本，`/kconf1.c`，`/tmp` (mktemp の置き場) |
+| 経路 | `<srctree>` と `<CROSS_COMPILE>` はホストと同じ絶対経路に置く。auto.conf.cmd に経路が記録されるため |
+| 組む | `/bin/sh /kconf1.sh build` が `/bin/hcc -O2 -std=gnu89` で `/bin/kconf1` を組む |
+| 走らせる | `/bin/sh /kconf1.sh run <dir> <目標> [変数=値...]` が `<dir>` で `kconf1 -s --<目標> Kconfig` を走らせる。環境は Kbuild が conf に渡すもののうち Kconfig が参照するもの: ARCH・SRCARCH (riscv)，KERNELVERSION (`<srctree>/Makefile` から)，srctree，CC・LD・NM・OBJCOPY (`<CROSS_COMPILE>` の道具)，HOSTCC・HOSTCXX (上流の既定の gcc・g++)，CC_VERSION_TEXT (`$(CC) --version` の 1 行目) |
+
+**sfs4 の展開。** kernel32 の rename (12.5) は項目の親と名前を書き換えるだけなので，親の索引が子より大きいことがある (kconf1 は一時ファイルを書いてから親を作り，名前を付け替える)。`tools/sfs4.sh` は全項目を読んでから親を辿って経路を組み立てる。
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| sh6 | tests/stage019/sh/kconfig.sh (command・台本の実行・env・tail・mktemp・tr の範囲) を dash の出力と比べる | ホスト版・stone の上 (kernel32) とも一致。既存の 5 本も両方で一致 |
+| 一時ファイル | sh6 の試験を stone で走らせた後の root を見る | `/tmp.sh6.*` も `/tmp` の下も残らない |
+| kconf1 | stone の上で hcc で組み，allnoconfig (`KCONFIG_ALLCONFIG=stage019/rv32-stone.config`)，その `.config` からの syncconfig，`rv32-stone.config` だけを `.config` にした olddefconfig を回し，上流の conf で同じ入力から作ったものと比べる | 3 つの目標とも `.config`・`include/config`・`include/generated` が一致。一時ファイルは残らない |
+| 速さ | kconf1 を組み，上の 3 つの目標を続けて回す | 像の作成と展開を含めて約 7 分 |
+| 既存の検査 | `tests/stage019/test.sh` 全体 | 100 件すべて成功 |

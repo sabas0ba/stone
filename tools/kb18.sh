@@ -11,6 +11,8 @@
 #       KB18_BC に bc1 (ホスト版) の経路を与えると bc をそれにする。KB18_SH を
 #       与えたときは環境を stone と同じく小さくして回す (env -i から始める。
 #       sh6 の環境の器は 32 KiB。docs/stage019-linux.md 11.9)
+#       KB18_INTREE を与えると O= を使わず，<出力> に写した上流の木の中で組む
+#       (stone の上での組み方。docs/stage019-linux.md 12.1)
 #
 #   kb18.sh cmp <出力 1> <出力 2>
 #       2 つの出力の生成物と依存の記録を比べる
@@ -114,14 +116,23 @@ run_build() {
     KBUILD_BUILD_USER=${KBUILD_BUILD_USER:-stone}
     KBUILD_BUILD_HOST=${KBUILD_BUILD_HOST:-stone}
     export KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_USER KBUILD_BUILD_HOST
-    set -- O="$out" ARCH=riscv CROSS_COMPILE="$out/kb18/bin/riscv32-stone-" \
-        LEX="$flexbin" YACC=bison "$@"
+    if [ -n "${KB18_INTREE:-}" ]; then
+        # 上流の木を <出力> に写し，その中で組む。写すのは初回だけ (途中から続けられる)
+        [ -f "$out/Makefile" ] || tar -C "$linux" --exclude=./.git -cf - . | tar -C "$out" -xf -
+        src=$out
+        set -- ARCH=riscv CROSS_COMPILE="$out/kb18/bin/riscv32-stone-" \
+            LEX="$flexbin" YACC=bison "$@"
+    else
+        src=$linux
+        set -- O="$out" ARCH=riscv CROSS_COMPILE="$out/kb18/bin/riscv32-stone-" \
+            LEX="$flexbin" YACC=bison "$@"
+    fi
     if [ ! -f "$out/.config" ]; then
-        mkrun -C "$linux" "$@" "$target" > "$out/kb18/config.out" 2>&1 \
+        mkrun -C "$src" "$@" "$target" > "$out/kb18/config.out" 2>&1 \
             || die "設定の目標が失敗した ($out/kb18/config.out)"
     fi
     # Image は arch/riscv/boot の objcopy -O binary (起動に使う。docs/stage018-ncc.md 17 章)
-    if mkrun -k -C "$linux" "$@" V=1 vmlinux Image > "$out/kb18/build.out" 2>&1; then
+    if mkrun -k -C "$src" "$@" V=1 vmlinux Image > "$out/kb18/build.out" 2>&1; then
         echo "kb18.sh: vmlinux と Image ができた ($out/vmlinux，$out/arch/riscv/boot/Image)"
     else
         echo "kb18.sh: vmlinux の目標が失敗した ($out/kb18/build.out)" >&2
