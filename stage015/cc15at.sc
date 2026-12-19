@@ -1,5 +1,5 @@
 /// @file cc15at.sc
-/// @brief C コンパイラ 第 15 世代 その 46。cc15as との差は指示付きの初期化子と typeof (docs/stage019-linux.md 12 章)。
+/// @brief C コンパイラ 第 15 世代 その 46。cc15as との差は指示付きの初期化子・typeof・大きな整数リテラル (docs/stage019-linux.md 12 章)。
 ///
 /// ## 指示付きの初期化子 (C99 6.7.8)
 ///
@@ -26,6 +26,13 @@
 /// `__typeof` も同じ)。file2alias は `typeof(((struct usb_device_id *)0)->idVendor)`
 /// の形で表の欄の型を取る。式は sizeof と同じく型だけを得て IR を巻き戻す
 /// (評価しない)。配列の式は退化前の配列型 (eaty) を返す。
+///
+/// ## 大きな整数リテラル (C89 6.1.3.2)
+///
+/// 10 進の整数リテラルは 2^64 - 1 (`18446744073709551615`。20 桁) まで正しく
+/// 読む。cc15as は 19 桁を超える桁を浮動小数点のために読み捨てたまま整数にも
+/// 使い，20 桁の値が 1/10 になっていた。64 bit に収まらない 10 進・16 進の
+/// 整数リテラルは 1 で拒む。
 ///
 /// 以下は cc15as の註である。
 ///
@@ -1864,7 +1871,7 @@ int lexfp() {
 /// @return 常に 0
 /// @note 10 進に '.' か指数が続けば浮動小数点リテラル (lexfp へ)。
 int lexnum() {
-  int nl; int d; int ov; int p0;
+  int nl; int d; int ov; int p0; int dl;
   unsigned long long s;
   tval = 0;
   tvalhi = 0;
@@ -1878,7 +1885,9 @@ int lexnum() {
     if (!ishex(getch())) exit(1);
     while (ishex(getch())) {
       d = hexv(getch());
-      // 16 倍は 4 bit の左シフト。あふれた 4 bit が上位語へ入る
+      // 16 倍は 4 bit の左シフト。あふれた 4 bit が上位語へ入る。
+      // 上位語からもあふれるものは型に収まらないので拒む (C89 6.1.3.2)
+      if (tvalhi & 0xf0000000) exit(1);
       if (tval & 0xf0000000) ov = 1;
       tvalhi = (tvalhi << 4) | ((tval >> 28) & 15);
       tval = (tval << 4) | d;
@@ -1891,9 +1900,13 @@ int lexnum() {
     // double の丸めに足りる
     p0 = pos;
     s = 0ULL;
+    dl = 0;
     while (isdig(getch())) {
       d = getch() - '0';
-      if (s >= 1844674407370955161ULL) fpexd = fpexd + 1;
+      if (s >= 1844674407370955161ULL) {
+        if (fpexd == 0) dl = d;    // 読み捨てた最初の桁 (整数なら戻す)
+        fpexd = fpexd + 1;
+      }
       else s = s * 10ULL + (unsigned long long)d;
       adv();
     }
@@ -1908,6 +1921,14 @@ int lexnum() {
         s = (s << 3) | (unsigned long long)d;
         p0 = p0 + 1;
       }
+      fpexd = 0;
+    }
+    // 10 進の整数リテラルなら読み捨てた桁を戻す。2^64 - 1 (20 桁) までは
+    // 最後の 1 桁が戻せる。それより大きいものは型に収まらないので拒む
+    // (C89 6.1.3.2。gcc も誤りにする)
+    if (fpexd && getch() != '.' && getch() != 'e' && getch() != 'E') {
+      if (fpexd > 1 || s > 1844674407370955161ULL || dl > 5) exit(1);
+      s = s * 10ULL + (unsigned long long)dl;
       fpexd = 0;
     }
     tval = (int)s;
