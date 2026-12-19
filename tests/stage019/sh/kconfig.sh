@@ -1,4 +1,4 @@
-# Kconfig の $(shell ...) と scripts の下の台本が使う形 (docs/stage019-linux.md 12.2)。
+# Kconfig の $(shell ...) と scripts の下の台本が使う形 (docs/stage019-linux.md 12.7)。
 # kconf1 は $(shell) を popen で `/bin/sh -c` に渡す。$1 に試すシェルの経路を受ける
 SH=$1
 # 節の見出しは "-- " で始める (tools/sh6.sh は stone の出力を "== " の行で切り分ける)

@@ -39,14 +39,15 @@
  *   - 構文木・語・リダイレクト・変数・関数・位置引数・展開の器・文字列の
  *     置き場を伸びる表にした (sh5 は固定の大きさで，超えると黙って切った)
  *
- * 第 3 段 (12.2) で Kconfig の $(shell) と scripts の下の台本が使う形を
+ * 第 3 段 (12.7) で Kconfig の $(shell) と scripts の下の台本が使う形を
  * 足した。kconf1 は $(shell) を popen で /bin/sh -c に渡す。
  *
  *   - command [-v]・env・tail・mktemp と tr の範囲 (a-z)
  *   - ELF でないファイルを名前で呼べば台本として走らせる。先頭が #! なら
  *     その解釈系で，そうでなければ /bin/sh で読む (カーネルは #! を見ない)
  *   - stone の上の一時ファイルの名前にプロセス番号を入れる。台本から呼んだ
- *     入れ子の sh6 と名前が重ならない
+ *     入れ子の sh6 と名前が重ならない。here-doc の一時ファイルは
+ *     つなぎ替えを戻すときに消す
  *
  * 以下は sh5 の註である。
  *
@@ -4889,7 +4890,7 @@ static int t_chmod(int ac, char **av) {
   return st;
 }
 
-/* ---- Kconfig の $(shell) が使う道具 (docs/stage019-linux.md 12.2) ----
+/* ---- Kconfig の $(shell) が使う道具 (docs/stage019-linux.md 12.7) ----
  *
  * kconf1 は $(shell ...) を popen で /bin/sh -c に渡す。stone の上では
  * その /bin/sh が sh6 なので，Linux 5.4 の Kconfig と scripts の下の
