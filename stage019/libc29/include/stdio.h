@@ -8,8 +8,9 @@
  * stdin / stdout / stderr を関数を呼ぶマクロにしているのは，初期値つきの
  * 大域構造体を避けるためである (C89 はこれらがマクロでもよいと定める)。
  *
- * 非目標: 緩衝 (setvbuf は無緩衝の要求にだけ応じる。第 25 世代)，scanf 系，
- * %f (浮動小数点)。
+ * 非目標: 緩衝 (setvbuf は無緩衝の要求にだけ応じる。第 25 世代)，FILE から
+ * 読む scanf / fscanf，%f (浮動小数点)。sscanf / vsscanf は第 29 世代で
+ * 書式の全体 (浮動小数点を除く) を読む (src/misc29.c)。
  *
  * ---- 追記 ("a") について (第 21 世代) ----
  *
@@ -123,6 +124,7 @@ int printf(char *fmt, ...);
 int snprintf(char *buf, size_t size, char *fmt, ...);
 int vsnprintf(char *buf, size_t size, char *fmt, va_list ap);
 int sscanf(char *s, char *fmt, ...);
+int vsscanf(char *s, char *fmt, va_list ap);
 long ftell(FILE *f);
 int fseek(FILE *f, long off, int whence);
 FILE *fdopen(int fd, char *mode);
@@ -142,6 +144,7 @@ FILE *freopen(char *path, char *mode, FILE *f);
 
 /* 第 29 世代 (src/misc29.c) */
 void perror(char *s);
+int vprintf(char *fmt, va_list ap);
 /* 第 29 世代 (posix/sys29.c)。rename は kernel32 の rename (507) を包む。
  * popen と pclose は命令の入出力を一時ファイルで中継する ("r" の命令は
  * popen の中で終わり，"w" の命令は pclose で走る。sys29.c の註) */

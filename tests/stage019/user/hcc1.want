@@ -1,0 +1,18 @@
+line 0 rc 40
+line 1 rc 71
+line 2 rc 52
+line 3 rc 57
+line 4 rc 20
+line 5 rc 61
+ver 3 1 2 3
+int 4 31 15 -9 4
+len 3 255 123456789 -7
+width 2 abc de 5
+set 2 key value
+pct 2 10 20
+eof -1
+skip 0
+stdint 1 2 4 8
+max 127 65535 2147483647
+min -128 -32768
+u64 16777215
