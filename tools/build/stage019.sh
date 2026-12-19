@@ -14,10 +14,13 @@
 #             カーネル (S4。11.5 節)
 #   sh6       シェルの新しい世代 (S4。11 章)。stage017 の re2 を使う
 #   bc1       bc の部分集合 (S4。11.8 節)
+#   hcc       Kbuild の HOSTCC として呼ぶドライバ (S5。12.6 節)
+#   cc15atcmd cc15at (stage015) を 'E' の前置部で組み直した OS のコマンド
+#             (S5。12.6 節)
 #
 # libc27・libc28 と npp1・ncc・mk21・sh6・bc1 は cc15as で訳し，前処理は
 # stage016 の pp (tmp/build/pp16.bin) で行う。npp1・ncc・mk21 は libc27 と，
-# sh6・bc1 は libc28 とリンクする。kernel30〜kernel32 は kernel29 と同じ手順 (cc15p と
+# sh6・bc1 は libc28 と，hcc は libc29 とリンクする。kernel30〜kernel32 は kernel29 と同じ手順 (cc15p と
 # ld16。前置部は 'K') で組む
 
 # libc29 で足した下の階層の見出し (sys/mman.h・netinet/in.h)
@@ -109,6 +112,13 @@ kern19() {
     echo "built tmp/build/${1}.bin" >&2
 }
 
+# tmp/build/<元>.o を 'E' の前置部で組み直して tmp/build/<名前> にする
+cmd19_run() {
+    { printf 'E'; cat "tmp/build/${2}.o"; printf '\0'; } \
+        | sh tools/env.sh qemu tmp/build/ld16.bin > "tmp/build/$1"
+    echo "built tmp/build/$1" >&2
+}
+
 # libc29 の部品 (libc28 の部品に src/misc29 と posix/sys29 を足したもの)
 LIBC29_PARTS="$LIBC27_PARTS src/misc29 posix/sys29"
 
@@ -164,6 +174,17 @@ build_stage019() {
            tmp/build/l28_*.o tmp/build/rt64.o tmp/build/rtfp.o \
            tools/ld18.sh \
         -- prog_run 28 bc1 || return 1
+    step hcc hcc \
+        -- stage019/hcc.c stage019/libc29/include/*.h \
+           stage019/libc29/include/sys/*.h \
+           tmp/build/pp16.bin tmp/build/cc15as.bin tmp/build/ld18.bin \
+           tmp/build/l29_*.o tmp/build/rt64.o tmp/build/rtfp.o \
+           tools/ld18.sh \
+        -- prog_run 29 hcc || return 1
+    # cc15at を stone の OS のコマンドにする (stage017 の cmdlink と同じ方法)
+    step cc15atcmd cc15atcmd \
+        -- tmp/build/cc15at.o tmp/build/ld16.bin \
+        -- cmd19_run cc15atcmd cc15at || return 1
     for k in kernel30 kernel31 kernel32; do
         step "$k" "$k.bin" \
             -- "stage019/$k.c" tmp/build/cc15p.bin tmp/build/pp16.bin \
@@ -175,10 +196,10 @@ build_stage019() {
 do_stage019() {
     # shellcheck disable=SC2046
     run_stage stage019 $(libc_outs 27) $(libc_outs 28) $(libc_outs 29) \
-        npp1 ncc mk21 re2_19.o sh6 bc1 kernel30.bin kernel31.bin kernel32.bin \
+        npp1 ncc mk21 re2_19.o sh6 bc1 hcc cc15atcmd kernel30.bin kernel31.bin kernel32.bin \
         -- stage019/npp1.c stage019/ncc.c stage019/mk21.c stage019/kernel30.c \
            stage019/kernel31.c stage019/kernel32.c stage019/sh6.c \
-           stage019/bc1.c \
+           stage019/bc1.c stage019/hcc.c \
            stage017/re2.c stage017/re2.h \
            stage019/libc27/include/*.h stage019/libc27/include/sys/*.h \
            stage019/libc27/src/*.c stage019/libc27/posix/*.c \
@@ -187,6 +208,7 @@ do_stage019() {
            stage019/libc29/include/*.h stage019/libc29/include/sys/*.h \
            stage019/libc29/include/netinet/*.h \
            stage019/libc29/src/*.c stage019/libc29/posix/*.c \
-           tmp/build/stage018.stamp tools/build/stage019.sh tools/bundle.sh \
+           tmp/build/stage018.stamp tmp/build/cc15at.o \
+           tools/build/stage019.sh tools/bundle.sh \
            tools/ld18.sh
 }
