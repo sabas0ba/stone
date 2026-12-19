@@ -194,15 +194,32 @@ entries() {
     done
 }
 
-# 索引 -> 経路 を組み立てて "経路 flags 位置 長さ 時刻" を出す
+# 索引 -> 経路 を組み立てて "経路 flags 位置 長さ 時刻" を出す。
+#
+# **親の索引が子より大きいことがある。** rename (kernel32) は項目の親を
+# 書き換えるだけなので，先に作ったファイルを後で作ったディレクトリへ移すと
+# そうなる (kconf1 は一時ファイルを書いてから親を作り，名前を付け替える)。
+# 全項目を読んでから，親を辿って経路を組み立てる
 paths() {
     entries "$1" | awk -F'\t' '
-        NR == 1 { path[$1] = ""; next }        # 索引 0 = ルート
+        function full(i,    p) {
+            if (i == 0) return ""
+            if (i in memo) return memo[i]
+            p = full(par[i])
+            memo[i] = (p == "") ? nm[i] : p "/" nm[i]
+            return memo[i]
+        }
+        $1 == 0 { next }                       # 索引 0 = ルート
         {
-            p = path[$2]
-            full = (p == "") ? $7 : p "/" $7
-            path[$1] = full
-            printf "%s\t%s\t%s\t%s\t%s\n", full, $3, $4, $5, $6
+            n = n + 1
+            ord[n] = $1
+            par[$1] = $2
+            nm[$1] = $7
+            rest[$1] = $3 "\t" $4 "\t" $5 "\t" $6
+        }
+        END {
+            for (k = 1; k <= n; k = k + 1)
+                printf "%s\t%s\n", full(ord[k]), rest[ord[k]]
         }'
 }
 
