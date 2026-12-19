@@ -1,0 +1,55 @@
+-- command
+n
+y
+st=127
+echo
+test
+f
+plain
+command f st=127
+with -p
+-- script
+run1 n=2 [a] [b] CC=[unset]
+run1 n=1 [x] [] CC=[unset]
+run1 n=1 [y] [] CC=[gcc]
+run2 INNER deep
+run2 st=1
+run2 inner deep
+y=[run2 INNER deep]
+run3 [line arg]
+y
+-- env
+Z=z
+run1 n=1 [e] [] CC=[unset]
+run1 n=1 [e2] [] CC=[a b]
+[2][unset]
+Z=[unset]
+Z still=z
+W=[unset]
+env none st=127
+run1 n=1 [z] [] CC=[./run1]
+-- tail
+d
+c
+d
+c
+d
+c
+d
+n0
+q
+one
+two
+two
+one
+two
+__gNUC__
+-- mktemp
+default form
+file made
+template form
+differ
+dir made
+few st=1
+tmp made
+trap set
