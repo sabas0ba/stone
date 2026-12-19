@@ -679,3 +679,25 @@ cc15as に指示付きの初期化子と `typeof` を足した世代である ([
 | 4 | Kbuild 全体を stone の上で回す | 設定の目標と `vmlinux`・`Image` が通り，木の中の基準と `kb18.sh cmp`・`kb18.sh tree` で一致する |
 
 未決: npp1 を速くするか (見出しの二重読込みの防止 (include guard) と探索の結果の記憶) は段 4 の前に決める。
+
+### 12.5 libc29 と kernel32 の rename (段 2)
+
+libc29 は libc28 に 12.2 の不足を足した世代である。
+
+| 項目 | 決定 |
+|---|---|
+| `rename` | kernel32 に stone 独自の呼出し 507 を足す。kernel32 の呼出しは引数 3 つまでで，RV32 の Linux の番号は引数 5 つの `renameat2` しか持たないため。既存の名前が行き先にあれば，ファイルは消し (開いていれば消去済みの印を付け)，ディレクトリは空のときだけ置き換える。ディレクトリを自分の下へ動かすのは `EINVAL`。データと更新時刻は変えない |
+| `popen`・`pclose` | パイプが無いので一時ファイル `/tmp.popen.<pid>.<番号>` で中継する。`"r"` は `popen` の中で `/bin/sh -c` を走らせ終え，出力を読ませる。`"w"` は書かれたものを `pclose` で命令の入力にして走らせる。`pclose` は終了コードを 256 倍した値を返し，`/bin/sh` を起動できなければコードは 127 |
+| `mmap`・`munmap` | `MAP_PRIVATE` だけを受け，領域を確保してファイルの内容を写す (`MAP_ANONYMOUS` は 0 で埋める)。`off` は 4096 の倍数でなければ `EINVAL`。ファイルの位置は戻す。`MAP_SHARED` は `EINVAL` |
+| `elf.h` | System V ABI の値で書く。32・64 ビットの見出し・節・記号・再配置の型と，補助プログラムが使う定数とマクロ |
+| `netinet/in.h` | `htonl`・`ntohl`・`htons`・`ntohs` をバイトの入替えのマクロで置く |
+| そのほか | `getopt`・`optarg`・`optind`・`opterr`・`optopt`，`strndup`，`strsep`，`perror`，`S_IF*`，`stdbool.h` |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| 値 | `elf.h`・`netinet/in.h` の定数・大きさ・位置を出す probe (156 行) を，cc15at と libc29 で組んで kernel32 の上で走らせ，ホストの gcc と glibc の出力と比べる | 一致 |
+| 振舞い | `rename`・`popen`・`mmap` の各場合を出すプログラムを同じく比べる。一時ファイルが残らないこと | 一致，残らない |
+| kconf1 | cc15at と libc29 で訳してリンクする | 未定義の記号なし (走らせるのは段 2 の残り) |
+| 既存の検査 | `tests/stage019/test.sh` 全体 (kernel32 を変えたため) | 78 件すべて成功 |
