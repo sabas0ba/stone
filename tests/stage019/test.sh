@@ -67,6 +67,11 @@
 #      gen_init_cpio) を組み，その出力が Kbuild がホストの gcc で組んだものと
 #      同じであること。elfconfig.h の HOST_ELFCLASS だけは stone が ILP32 なので
 #      ELFCLASS32 になる。5 の Kbuild の生成物を使うので，5 を飛ばせば飛ばす
+#  21. hcc が stone の上で kconf1 を組み，kconf1 が Kbuild の渡す環境のまま
+#      allnoconfig・syncconfig・olddefconfig を回して，上流の conf と同じ
+#      .config・include/config・include/generated を出すこと。Kconfig の $(shell)
+#      が一時ファイルを残さないこと。5 の ncc の道具を CC に使うので，5 を飛ばせば
+#      飛ばす
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -569,6 +574,72 @@ if [ -f "$linux/Makefile" ] && [ -f "$kref/vmlinux.o" ] && [ -x "$kref/scripts/m
     report $? "modpost: vmlinux.o の Module.symvers と診断がホストの gcc で組んだものと同じ"
 else
     echo "skip Linux のソースか 5 の Kbuild の生成物が無い。**補助プログラムは検査していない**"
+fi
+
+section "kconf1: stone の上で組み，設定の目標が上流の conf と一致する (docs/stage019-linux.md 12.7)"
+
+# 比べる基準は上流の conf (tools/kconfref.sh run)。Kconfig が $(CC) などを走らせて
+# 値を決めるので，CC は 5 の ncc の Kbuild の道具 (kb18 の台本) と，stone の上で
+# 同じ経路に置いた /lib/ncc の道具にする
+kbin=$repo_root/$out/kb-ncc/kb18/bin
+if [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x "$kbin/riscv32-stone-gcc" ]; then
+    kc=$out/kconf
+    cross=$kbin/riscv32-stone-
+    acfg=$repo_root/stage019/rv32-stone.config
+    kcmp() {    # kcmp <基準> <結果>
+        cmp -s "$1/.config" "$2/.config" &&
+            diff -r "$1/include/config" "$2/include/config" > /dev/null &&
+            diff -r "$1/include/generated" "$2/include/generated" > /dev/null
+    }
+    kref() {    # kref <目標>: 上流の conf の結果を $kc/ref/<目標> に写す
+        mkdir -p "$kc/ref/$1/include"
+        cp "$kc/o/.config" "$kc/ref/$1/"
+        cp -R "$kc/o/include/config" "$kc/o/include/generated" "$kc/ref/$1/include/"
+    }
+    kclean() { rm -rf "$kc/o/.config.old" "$kc/o/include/config" "$kc/o/include/generated"; }
+    # 基準: allnoconfig，その .config からの syncconfig (Kbuild が組む前に回すもの)，
+    # rv32-stone.config だけを .config にした olddefconfig
+    mkdir -p "$kc/in"
+    sh tools/kconfref.sh run "$kc/o" allnoconfig CROSS_COMPILE="$cross" KCONFIG_ALLCONFIG="$acfg" \
+        > "$kc/ref.log" 2>&1 && kref allnoconfig &&
+        cp "$kc/o/.config" "$kc/in/syncconfig" && kclean &&
+        sh tools/kconfref.sh run "$kc/o" syncconfig CROSS_COMPILE="$cross" >> "$kc/ref.log" 2>&1 &&
+        kref syncconfig &&
+        cp "$acfg" "$kc/o/.config" && cp "$acfg" "$kc/in/olddefconfig" && kclean &&
+        sh tools/kconfref.sh run "$kc/o" olddefconfig CROSS_COMPILE="$cross" >> "$kc/ref.log" 2>&1 &&
+        kref olddefconfig
+    report $? "kconf1: 上流の conf で allnoconfig・syncconfig・olddefconfig の基準を作る"
+    kr=$kc/root
+    sh tools/kconf19.sh root "$kr" "$repo_root/$linux" "$cross"
+    {
+        echo '/bin/sh /kconf1.sh build > /build.err 2>&1'
+        echo 'echo "build $?"'
+        for t in allnoconfig syncconfig olddefconfig; do
+            mkdir -p "$kr/k/$t"
+            [ -f "$kc/in/$t" ] && cp "$kc/in/$t" "$kr/k/$t/.config"
+            a=
+            [ "$t" = allnoconfig ] && a="KCONFIG_ALLCONFIG=$acfg"
+            echo "/bin/sh /kconf1.sh run /k/$t $t $a > /k/$t.out 2> /k/$t.err"
+            echo "echo \"$t \$?\""
+        done
+    } > "$kr/t.sh"
+    mkdir -p "$kr$(dirname "$acfg")"
+    cp "$acfg" "$kr$acfg"
+    echo 'bin/sh t.sh > t.out 2> t.err' > "$kr/go.sh"
+    OS18_KERNEL=kernel32.bin OS18_MAXENT=$(($(find "$kr" | wc -l) + 2048)) \
+        sh tools/os18.sh run "$kr" "$kc/res"
+    kres=$kc/res
+    krc() { sed -n "s/^$1 //p" "$kres/t.out"; }
+    [ "$(krc build)" = 0 ]
+    report $? "kconf1: hcc が stone の上で kconf1 を組む"
+    for t in allnoconfig syncconfig olddefconfig; do
+        [ "$(krc "$t")" = 0 ] && [ ! -s "$kres/k/$t.err" ] && kcmp "$kc/ref/$t" "$kres/k/$t"
+        report $? "kconf1: stone の上の $t の .config・include/config・include/generated が上流の conf と同じ"
+    done
+    [ -f "$kres/t.out" ] && [ -z "$(ls -A "$kres" | grep '^tmp\.')" ] && [ -z "$(ls -A "$kres/tmp")" ]
+    report $? "kconf1: Kconfig の \$(shell) が一時ファイルを残さない"
+else
+    echo "skip Linux のソースか conf か 5 の Kbuild の生成物が無い。**kconf1 は stone の上で検査していない**"
 fi
 
 summary
