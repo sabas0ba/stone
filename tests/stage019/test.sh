@@ -304,13 +304,14 @@ sh tools/sh6.sh host > /dev/null 2>&1
 report $? "host: sh6 をホストの cc で組む"
 sh tools/sh6.sh check-host "$out/sh-host" > /dev/null 2>&1
 sh tools/sh6.sh stone "$out/sh" > "$out/sh.log" 2>&1
-for n in c env out recipe scripts; do
+for n in c env out recipe scripts kconfig; do
     case "$n" in
     c) what="-c 文字列 [名前 [引数]] と終了状態" ;;
     env) what="export・unset・前置の代入と，子と孫への環境の受け渡し" ;;
     out) what="リダイレクトと，子と孫への出力の受け渡し (kernel32・libc28)" ;;
     recipe) what="レシピの構文 (trap・kill・\$\$・set -e・( )・printf・cmp ほか) と伸びる表" ;;
     scripts) what="Kbuild の台本が使う head・cat・expr・rm -r・ln・read・sort -n・set -x (rm -r は kernel32 の rmdir)" ;;
+    kconfig) what="Kconfig の \$(shell) と台本が使う command・env・tail・mktemp・tr の範囲と，台本を名前で走らせること" ;;
     esac
     cmp -s "tests/stage019/sh/$n.expect" "$out/sh-host/$n.out"
     report $? "host: $n.sh ($what) が dash と同じ出力を出す"

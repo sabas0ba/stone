@@ -19,7 +19,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 HOSTCC=${HOSTCC:-gcc}
 t=tests/stage019/sh
-scripts="c env out recipe scripts"
+scripts="c env out recipe scripts kconfig"
 # stone の上だけで走らせる台本 (期待は手で書いた。ホストと振舞いが違う所を見る)
 stone_only="ln-stone"
 
@@ -54,7 +54,8 @@ stone() {
         [ -s "tmp/build/$f" ] || die "stone の生成物が無い: tmp/build/$f (sh tools/build.sh stage019)"
     done
     rm -rf "$work"
-    mkdir -p "$work/root/bin" "$work/root/t"
+    # mktemp の既定の置き場 (${TMPDIR:-/tmp}) を根に作っておく
+    mkdir -p "$work/root/bin" "$work/root/t" "$work/root/tmp"
     cp tmp/build/sh6 "$work/root/bin/sh"
     for n in $scripts $stone_only; do cp "$t/$n.sh" "$work/root/t/"; done
     {

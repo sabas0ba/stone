@@ -39,6 +39,15 @@
  *   - 構文木・語・リダイレクト・変数・関数・位置引数・展開の器・文字列の
  *     置き場を伸びる表にした (sh5 は固定の大きさで，超えると黙って切った)
  *
+ * 第 3 段 (12.2) で Kconfig の $(shell) と scripts の下の台本が使う形を
+ * 足した。kconf1 は $(shell) を popen で /bin/sh -c に渡す。
+ *
+ *   - command [-v]・env・tail・mktemp と tr の範囲 (a-z)
+ *   - ELF でないファイルを名前で呼べば台本として走らせる。先頭が #! なら
+ *     その解釈系で，そうでなければ /bin/sh で読む (カーネルは #! を見ない)
+ *   - stone の上の一時ファイルの名前にプロセス番号を入れる。台本から呼んだ
+ *     入れ子の sh6 と名前が重ならない
+ *
  * 以下は sh5 の註である。
  *
  * `sh4` との差は 1 つ —— **経路展開 (glob) を持つ**。
@@ -169,6 +178,20 @@ static int spawnf(char *path, char **argv, char *in, char *out, char *err,
     hostredir(err, 2, O_WRONLY | O_CREAT
               | ((flags & SPAWN_EAPP) ? O_APPEND : O_TRUNC));
     execve(full, argv, envp);
+    if (errno == ENOEXEC) {
+      /* stone と同じく，ELF でも #! でもないファイルは /bin/sh で読む */
+      int k;
+      char **sv;
+      for (k = 0; argv[k] != 0; k = k + 1) ;
+      sv = (char **)malloc(((size_t)k + 2) * sizeof *sv);
+      if (sv != 0) {
+        sv[0] = "/bin/sh";
+        sv[1] = full;
+        for (k = 1; argv[k] != 0; k = k + 1) sv[k + 1] = argv[k];
+        sv[k + 1] = 0;
+        execve("/bin/sh", sv, envp);
+      }
+    }
     _exit(127);
   }
   if (waitpid(pid, &stt, 0) < 0) return -1;
@@ -1156,15 +1179,15 @@ static void eputs(char *s, int q) {
 }
 
 /* 一時ファイルの名前を作る */
-/* 一時ファイルの名前。stone では sh5 までと同じく根に置く。
- * ホストでは根に書けるとは限らないので /tmp に置き，入れ子の sh6 と
- * 名前が重ならないようにプロセス番号を入れる */
+/* 一時ファイルの名前。stone では根に，ホストでは /tmp に置く (ホストでは
+ * 根に書けるとは限らない)。どちらもプロセス番号を入れ，台本から呼んだ
+ * 入れ子の sh6 と名前が重ならないようにする */
 static void tmpname(char *out) {
   tmpseq = tmpseq + 1;
 #ifdef SH_HOST
   sprintf(out, "/tmp/sh6.%d.%d", (int)getpid(), tmpseq);
 #else
-  sprintf(out, "/tmp.sh2.%d", tmpseq);
+  sprintf(out, "/tmp.sh6.%d.%d", getpid(), tmpseq);
 #endif
 }
 
@@ -3067,6 +3090,54 @@ done:
   return st;
 }
 
+/* 台本を走らせる argv を作る。av[0] の先頭が "#!解釈系 [引数]" なら
+ * {解釈系, [引数,] av[0], av[1]...}，そうでなければ {"/bin/sh", av[0], ...}。
+ * 引数は Linux と同じく解釈系の後ろの残りを 1 つとして渡す */
+static char **scriptargv(int ac, char **av) {
+  char **sv;
+  char hb[256];
+  char *ip;
+  char *ia;
+  int fd;
+  int n;
+  int k;
+  int j;
+  ip = "/bin/sh";
+  ia = 0;
+  fd = open(av[0], O_RDONLY);
+  if (fd >= 0) {
+    n = (int)read(fd, hb, sizeof hb - 1);
+    close(fd);
+    if (n > 2 && hb[0] == '#' && hb[1] == '!') {
+      char *e;
+      hb[n] = 0;
+      e = strchr(hb, '\n');
+      if (e != 0) {
+        *e = 0;
+        for (k = 2; hb[k] == ' ' || hb[k] == '\t'; k = k + 1) ;
+        j = k;
+        while (hb[j] != 0 && hb[j] != ' ' && hb[j] != '\t') j = j + 1;
+        if (j > k) {
+          ip = sdup(hb + k, j - k);
+          while (hb[j] == ' ' || hb[j] == '\t') j = j + 1;
+          k = (int)strlen(hb);
+          while (k > j && (hb[k - 1] == ' ' || hb[k - 1] == '\t' || hb[k - 1] == '\r'))
+            k = k - 1;
+          if (k > j) ia = sdup(hb + j, k - j);
+        }
+      }
+    }
+  }
+  sv = (char **)malloc(((size_t)ac + 3) * sizeof *sv);
+  if (sv == 0) { fputs("sh6: out of memory\n", stderr); exit(2); }
+  j = 0;
+  sv[j] = ip; j = j + 1;
+  if (ia != 0) { sv[j] = ia; j = j + 1; }
+  for (k = 0; k < ac; k = k + 1) { sv[j] = av[k]; j = j + 1; }
+  sv[j] = 0;
+  return sv;
+}
+
 /* 展開とリダイレクトの適用を済ませた簡単コマンドを走らせる。
  * 語は argv_[0..argc_) にあり，行き先は curin・curout・curerr にある。
  * fun が 0 なら関数を引かない (exec)。
@@ -3141,7 +3212,18 @@ static int runcmd(int fun) {
   fflush(stderr);
   /* 輸出された変数だけを環境として渡す (11.3)。spawnf は envp が 0 なら
    * environ を渡すので，空の環境でも 0 ではなく {0} を渡す */
+  errno = 0;
   st = spawnf(av[0], av, curin, curout, curerr, buildenv(), fl);
+  if (st < 0 && errno == ENOEXEC) {
+    /* ELF でないファイルは台本として読ませる。カーネルは #! を見ないので，
+     * 先頭が #! なら書かれた解釈系 (と引数 1 つ) で，そうでなければ
+     * /bin/sh で走らせる (POSIX 2.9.1.1)。Kconfig は scripts の下の台本を
+     * 名前で呼ぶ */
+    char **sv;
+    sv = scriptargv(ac, av);
+    st = spawnf(sv[0], sv, curin, curout, curerr, buildenv(), fl);
+    free(sv);
+  }
   if (st < 0) {
     errs(av[0]);
     errs(": not found\n");
@@ -4185,7 +4267,33 @@ static int outn(int v) {
  * どれも autoconf の configure が使う。**無いと configure は落ちる
  * のではなく，空の値を掴んで進む** —— それがいちばん悪い */
 
-/* 字の入替え・削除 (tr)。-d と組の入替えだけを受ける。
+/* tr の組の範囲 (a-z) を字の並びに開く。開いた後の長さは out の大きさ
+ * (512) で打ち切る。'-' が先頭か末尾にあれば字そのものである */
+static void trexpand(char *s, char *out) {
+  int n;
+  n = 0;
+  while (*s && n < 511) {
+    int a;
+    int b;
+    a = (int)(unsigned char)s[0];
+    if (s[1] == '-' && s[2] != 0) {
+      b = (int)(unsigned char)s[2];
+      for (; a <= b && n < 511; a = a + 1) { out[n] = (char)a; n = n + 1; }
+      s = s + 3;
+      continue;
+    }
+    out[n] = (char)a;
+    n = n + 1;
+    s = s + 1;
+  }
+  out[n] = 0;
+}
+
+static char trfb[512];
+static char trtb[512];
+
+/* 字の入替え・削除 (tr)。-d と組の入替えだけを受ける。組には範囲
+ * (a-z) を書ける (scripts の台本が `tr a-z A-Z` の形で使う)。
  * 級 ([:alpha:] など) と -s は受けない (名指しで拒む) */
 static int t_tr(int ac, char **av) {
   char *from;
@@ -4216,6 +4324,9 @@ static int t_tr(int ac, char **av) {
     return 2;
   }
   if (!del && to == 0) return 2;
+  trexpand(from, trfb);
+  from = trfb;
+  if (to != 0) { trexpand(to, trtb); to = trtb; }
   n = (int)strlen(from);
   {
     FILE *f;
@@ -4739,7 +4850,9 @@ static int t_touch(int ac, char **av) {
 
 /* 許可を変える (chmod)。**我々のファイル系は許可を持たない**ので
  * 何もしない。configure は実行できることしか見ておらず，我々の
- * spawn は許可を見ないので，これで意味が合う */
+ * spawn は許可を見ないので，これで意味が合う。
+ * ホストでは spawn が実行の許可を見るので，数字で書いた mode だけは
+ * 当てる (台本を作って名前で呼ぶ確かめが stone と同じに走る) */
 static int t_chmod(int ac, char **av) {
   int i;
   int fd;
@@ -4749,8 +4862,273 @@ static int t_chmod(int ac, char **av) {
     fd = open(av[i], O_RDONLY);
     if (fd < 0) { st = 1; continue; }
     close(fd);
+#ifdef SH_HOST
+    if (av[1][0] >= '0' && av[1][0] <= '7'
+        && strspn(av[1], "01234567") == strlen(av[1]))
+      if (chmod(av[i], (mode_t)strtol(av[1], 0, 8)) < 0) st = 1;
+#endif
   }
   return st;
+}
+
+/* ---- Kconfig の $(shell) が使う道具 (docs/stage019-linux.md 12.2) ----
+ *
+ * kconf1 は $(shell ...) を popen で /bin/sh -c に渡す。stone の上では
+ * その /bin/sh が sh6 なので，Linux 5.4 の Kconfig と scripts の下の
+ * 台本が使う command・env・tail・mktemp をここに置く */
+
+/* command -v が名前を知っているか。組込みと道具の名前の表 */
+static char *knownnames[] = {
+  ":", "true", "false", "echo", "cd", "pwd", "set", "shift", "unset",
+  "export", "eval", "read", "exit", "return", ".", "trap", "kill",
+  "printf", "test", "[", "local", "exec", "command", "env",
+  "cat", "head", "tail", "rm", "mkdir", "grep", "egrep", "diff", "cmp",
+  "getconf", "cp", "mv", "ln", "uname", "tr", "expr", "basename",
+  "dirname", "wc", "sort", "touch", "chmod", "mktemp", 0
+};
+
+static int isknown(char *c) {
+  int k;
+  for (k = 0; knownnames[k] != 0; k = k + 1)
+    if (strcmp(knownnames[k], c) == 0) return 1;
+  for (k = 0; k < nfun; k = k + 1)
+    if (strcmp(funs[k].name, c) == 0) return 1;
+  return 0;
+}
+
+/* argv_ を av[i..ac) にして関数を引かずに走らせる */
+static int runrest(int ac, char **av, int i) {
+  int k;
+  argc_ = 0;
+  for (k = i; k < ac; k = k + 1) argpush(av[k]);
+  return runcmd(0);
+}
+
+/* command [-p] [-v] 名前 [引数...]。-v は名前の引き方を 1 行で答え，
+ * 見つからなければ 127 を返す (dash と同じ)。斜線を含む名前は実行
+ * できるファイルなら名前のまま答える。斜線の無い名前は，関数・組込み・
+ * 道具なら名前のまま，ホストでは PATH から引いた経路を答える。
+ * -v が無ければ関数を引かずに走らせる */
+static int b_command(int ac, char **av) {
+  int i;
+  int vflag;
+  vflag = 0;
+  for (i = 1; i < ac && av[i][0] == '-' && av[i][1] != 0; i = i + 1) {
+    char *o;
+    if (strcmp(av[i], "--") == 0) { i = i + 1; break; }
+    for (o = av[i] + 1; *o; o = o + 1) {
+      if (*o == 'v') vflag = 1;
+      else if (*o != 'p') { errs("command: bad option\n"); return 2; }
+    }
+  }
+  if (i >= ac) return 0;
+  if (!vflag) return runrest(ac, av, i);
+  {
+    int st;
+    st = 0;
+    for (; i < ac; i = i + 1) {
+      char *c;
+      c = av[i];
+      if (strchr(c, '/') != 0) {
+        if (access(c, X_OK) == 0) { outs(c); outs("\n"); }
+        else st = 127;
+      } else if (isknown(c)) {
+        outs(c); outs("\n");
+      } else {
+#ifdef SH_HOST
+        char *p;
+        p = hostfind(c, buildenv());
+        if (p != 0) { outs(p); outs("\n"); }
+        else st = 127;
+#else
+        if (access(c, X_OK) == 0) { outs(c); outs("\n"); }
+        else st = 127;
+#endif
+      }
+    }
+    return st;
+  }
+}
+
+/* env [-i] [-u 名前] [名前=値...] [命令 [引数...]]。命令が無ければ
+ * 輸出された変数を 1 行ずつ出す。変数の表は命令の後で元へ戻す
+ * (env の子は別のプロセスなので，何を変えても親には残らない) */
+static int t_env(int ac, char **av) {
+  int i;
+  int k;
+  int st;
+  int sn;
+  struct var *snap;
+  sn = nvar;
+  snap = (struct var *)malloc(((size_t)sn + 1) * sizeof *snap);
+  if (snap == 0) { fputs("sh6: out of memory\n", stderr); exit(2); }
+  memcpy(snap, vars, (size_t)sn * sizeof *snap);
+  st = 0;
+  for (i = 1; i < ac && av[i][0] == '-'; i = i + 1) {
+    if (strcmp(av[i], "--") == 0) { i = i + 1; break; }
+    if (strcmp(av[i], "-") == 0 || strcmp(av[i], "-i") == 0) {
+      for (k = 0; k < nvar; k = k + 1) vars[k].exp = 0;
+    } else if (strcmp(av[i], "-u") == 0 && i + 1 < ac) {
+      i = i + 1;
+      vunset(av[i]);
+    } else {
+      errs("env: bad option\n");
+      st = 125;
+      goto out;
+    }
+  }
+  for (; i < ac && strchr(av[i], '=') != 0 && av[i][0] != '='; i = i + 1) {
+    char *eq;
+    char *nm;
+    eq = strchr(av[i], '=');
+    nm = sdup(av[i], (int)(eq - av[i]));
+    vset(nm, eq + 1);
+    vfind(nm)->exp = 1;
+  }
+  if (i >= ac) {
+    char **e;
+    for (e = buildenv(); *e != 0; e = e + 1) { outs(*e); outs("\n"); }
+  } else {
+    st = runrest(ac, av, i);
+  }
+out:
+  vars = (struct var *)grow(vars, &cvar, sn + 1, (int)sizeof *vars);
+  memcpy(vars, snap, (size_t)sn * sizeof *snap);
+  nvar = sn;
+  free(snap);
+  return st;
+}
+
+/* tail [-n [+]N | -N | +N] [ファイル]。末尾の N 行 (最後の行に改行が
+ * 無くても 1 行と数える)，+N なら N 行目から後を出す */
+static int t_tail(int ac, char **av) {
+  int i;
+  int n;
+  int k;
+  int lines;
+  int from;
+  char *b;
+  char *v;
+  lines = 10;
+  from = 0;
+  i = 1;
+  v = 0;
+  if (i < ac && av[i][0] == '+') { v = av[i]; i = i + 1; }
+  else if (i < ac && av[i][0] == '-' && av[i][1] >= '0' && av[i][1] <= '9') {
+    v = av[i] + 1; i = i + 1;
+  } else if (i < ac && av[i][0] == '-' && av[i][1] == 'n') {
+    v = av[i] + 2;
+    if (*v == 0) {
+      i = i + 1;
+      if (i >= ac) { errs("tail: -n needs a number\n"); return 1; }
+      v = av[i];
+    }
+    i = i + 1;
+  }
+  if (v != 0) {
+    if (*v == '+') { from = 1; v = v + 1; }
+    else if (*v == '-') v = v + 1;
+    if (*v < '0' || *v > '9') { errs("tail: bad line count\n"); return 1; }
+    lines = atoi(v);
+  }
+  if (i < ac && strcmp(av[i], "--") == 0) i = i + 1;
+  if (i >= ac || strcmp(av[i], "-") == 0) b = readin(&n);
+  else b = readall(av[i], &n);
+  if (b == 0) { errs("tail: cannot open\n"); return 1; }
+  if (from) {
+    /* N 行目の頭まで飛ばす (+0 は +1 と同じ) */
+    k = 1;
+    for (i = 0; i < n && k < lines; i = i + 1)
+      if (b[i] == '\n') k = k + 1;
+    emit(b + i, n - i);
+  } else {
+    /* 後ろから改行を数える。最後の文字の改行は行の終わりなので数えない */
+    i = n;
+    if (i > 0 && b[i - 1] == '\n') i = i - 1;
+    k = 0;
+    while (i > 0) {
+      if (b[i - 1] == '\n') {
+        k = k + 1;
+        if (k >= lines) break;
+      }
+      i = i - 1;
+    }
+    if (lines == 0) i = n;
+    emit(b + i, n - i);
+  }
+  free(b);
+  return 0;
+}
+
+/* mktemp [-d] [-q] [-t] [型]。型の末尾の X (3 つ以上) を英数字に
+ * 置き換え，O_EXCL で作る (-d ならディレクトリ)。型が無ければ
+ * ${TMPDIR:-/tmp}/tmp.XXXXXXXXXX。既にあれば別の名前で作り直す */
+static unsigned mkt_x;
+
+static int t_mktemp(int ac, char **av) {
+  int i;
+  int dflag;
+  int qflag;
+  int tflag;
+  int nx;
+  int tries;
+  int len;
+  char *tmpl;
+  char *path;
+  char *tdir;
+  char *set;
+  dflag = 0; qflag = 0; tflag = 0;
+  set = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  for (i = 1; i < ac && av[i][0] == '-' && av[i][1] != 0; i = i + 1) {
+    char *o;
+    if (strcmp(av[i], "--") == 0) { i = i + 1; break; }
+    for (o = av[i] + 1; *o; o = o + 1) {
+      if (*o == 'd') dflag = 1;
+      else if (*o == 'q') qflag = 1;
+      else if (*o == 't') tflag = 1;
+      else { errs("mktemp: bad option\n"); return 1; }
+    }
+  }
+  tdir = vget("TMPDIR");
+  if (*tdir == 0) tdir = "/tmp";
+  if (i < ac) {
+    tmpl = av[i];
+    if (tflag && strchr(tmpl, '/') == 0) tflag = 2;
+  } else {
+    tmpl = "tmp.XXXXXXXXXX";
+    tflag = 2;
+  }
+  len = (int)strlen(tmpl);
+  nx = 0;
+  while (nx < len && tmpl[len - 1 - nx] == 'X') nx = nx + 1;
+  if (nx < 3) {
+    if (!qflag) errs("mktemp: too few X's in template\n");
+    return 1;
+  }
+  path = (char *)malloc(strlen(tdir) + (size_t)len + 2);
+  if (path == 0) { fputs("sh6: out of memory\n", stderr); exit(2); }
+  if (tflag == 2) sprintf(path, "%s/%s", tdir, tmpl);
+  else strcpy(path, tmpl);
+  len = (int)strlen(path);
+  if (mkt_x == 0) mkt_x = (unsigned)getpid() * 69069u + 1u;
+  for (tries = 0; tries < 100; tries = tries + 1) {
+    int k;
+    int r;
+    for (k = len - nx; k < len; k = k + 1) {
+      mkt_x = mkt_x * 1103515245u + 12345u;
+      path[k] = set[(mkt_x >> 16) % 62u];
+    }
+    if (dflag) r = mkdir(path, 0700);
+    else {
+      r = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+      if (r >= 0) { close(r); r = 0; }
+    }
+    if (r == 0) { outs(path); outs("\n"); free(path); return 0; }
+    if (errno != EEXIST) break;
+  }
+  if (!qflag) { errs("mktemp: cannot create "); errs(path); errs("\n"); }
+  free(path);
+  return 1;
 }
 
 /* 道具を引く。組込みの表と同じ形で返す */
@@ -4778,5 +5156,9 @@ static int tool(int ac, char **av, int *st) {
   if (strcmp(c, "sort") == 0) { *st = t_sort(ac, av); return 1; }
   if (strcmp(c, "touch") == 0) { *st = t_touch(ac, av); return 1; }
   if (strcmp(c, "chmod") == 0) { *st = t_chmod(ac, av); return 1; }
+  if (strcmp(c, "command") == 0) { *st = b_command(ac, av); return 1; }
+  if (strcmp(c, "env") == 0) { *st = t_env(ac, av); return 1; }
+  if (strcmp(c, "tail") == 0) { *st = t_tail(ac, av); return 1; }
+  if (strcmp(c, "mktemp") == 0) { *st = t_mktemp(ac, av); return 1; }
   return 0;
 }
