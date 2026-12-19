@@ -730,3 +730,42 @@ stone の上で Kbuild の `HOSTCC` に置く駆動である (`stage019/hcc.c`)�
 | 補助プログラム | fixdep・mk_elfconfig・modpost (3 単位)・gen_init_cpio を stone の上で Kbuild の命令行のまま組み，Kbuild がホストの gcc で組んだものと同じ入力で走らせて比べる (fixdep の `.cmd`，gen_init_cpio の既定の一覧の cpio，modpost の `vmlinux.o` の `Module.symvers` と診断，mk_elfconfig の `elfconfig.h`) | 一致。`elfconfig.h` は `HOST_ELFCLASS` の 1 行だけ違う |
 | 速さ | 上の 7 単位を stone の上で組んで走らせる | 起動を含めて約 1 分 |
 | 既存の検査 | `tests/stage019/test.sh` 全体 | 91 件すべて成功 |
+
+### 12.7 kconf1 を stone の上で回す (段 2)
+
+kconf1 は Kconfig の `$(shell,...)` を `popen` で `/bin/sh -c` に渡す (12.5)。stone の上ではその `/bin/sh` を sh6 にする。rv32-stone の allnoconfig は `$(shell,...)` を 34 回呼び，`scripts/` の下の台本 (gcc-version.sh・cc-can-link.sh・tools-support-relr.sh など) を名前で起動する。
+
+**sh6 の第 3 段。**
+
+| 項目 | 決定 |
+|---|---|
+| 台本の実行 | カーネルは ELF でないファイルの spawn を `ENOEXEC` で断り，`#!` を見ない。sh6 はそのときファイルの先頭 255 バイトを読み，`#!` があればその解釈系と行の残り (1 つの引数) で，無ければ `/bin/sh` で走らせる。ホスト版も execve が `ENOEXEC` のとき `/bin/sh` で走らせる |
+| `set -u` | 読み捨てる (`#!/bin/sh -eu` の `-u`) |
+| `command` | `-v`・`-p`・`--`。`-v` は組込み・道具・関数の名前ならその名前を，`/` を含む名前なら実行できるときその名前を出す。ほかの名前は，ホスト版は PATH で探した経路を出し，stone は名前をファイルとして見る (探さない)。見つからなければ状態 127。`-v` が無ければ命令を走らせる |
+| `env` | `-i` (`-`)・`-u 名前`・`--`・`名前=値`。命令が無ければ環境を出し，あれば変えた環境で走らせる。終われば元の環境に戻す。知らない選択肢は状態 125 |
+| `tail` | `-n N`・`-nN`・`-N`・`+N`・`-n +N`・`--`。ファイルか `-` (標準入力) |
+| `mktemp` | `-d`・`-q`・`-t`・型紙。既定は `${TMPDIR:-/tmp}/tmp.XXXXXXXXXX`。X は 3 つ以上。ファイルは `O_EXCL`，ディレクトリは 0700 で作り，`EEXIST` なら名前を変えて 100 回まで試す |
+| `tr` | 範囲 (`A-Z` など) を展開する |
+| `chmod` | ホスト版は 8 進の数の mode を当てる。stone は何もしない (sfs2 に mode は無い) |
+| 一時ファイル | stone の上の here-doc・パイプ・コマンド置換の一時ファイルは `/tmp.sh6.<pid>.<番号>`。台本から起動した入れ子の sh6 と名前が重ならない。here-doc のものはつなぎ替えを戻すときに消す |
+
+**kconf1 の root。** `tools/kconf19.sh root <root> <srctree> <CROSS_COMPILE>` が置く。
+
+| 項目 | 決定 |
+|---|---|
+| 置くもの | sh6 (`/bin/sh`)，hcc (12.6)，ncc の道具 (`/lib/ncc`)，`<CROSS_COMPILE>` の gcc・ld・nm・objcopy・objdump (`/lib/ncc` の道具を起動する台本)，`Kconfig*` のすべてと，それが `$(srctree)/scripts/` で呼ぶ台本，`/kconf1.c`，`/tmp` (mktemp の置き場) |
+| 経路 | `<srctree>` と `<CROSS_COMPILE>` はホストと同じ絶対経路に置く。auto.conf.cmd に経路が記録されるため |
+| 組む | `/bin/sh /kconf1.sh build` が `/bin/hcc -O2 -std=gnu89` で `/bin/kconf1` を組む |
+| 走らせる | `/bin/sh /kconf1.sh run <dir> <目標> [変数=値...]` が `<dir>` で `kconf1 -s --<目標> Kconfig` を走らせる。環境は Kbuild が conf に渡すもののうち Kconfig が参照するもの: ARCH・SRCARCH (riscv)，KERNELVERSION (`<srctree>/Makefile` から)，srctree，CC・LD・NM・OBJCOPY (`<CROSS_COMPILE>` の道具)，HOSTCC・HOSTCXX (上流の既定の gcc・g++)，CC_VERSION_TEXT (`$(CC) --version` の 1 行目) |
+
+**sfs4 の展開。** kernel32 の rename (12.5) は項目の親と名前を書き換えるだけなので，親の索引が子より大きいことがある (kconf1 は一時ファイルを書いてから親を作り，名前を付け替える)。`tools/sfs4.sh` は全項目を読んでから親を辿って経路を組み立てる。
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| sh6 | tests/stage019/sh/kconfig.sh (command・台本の実行・env・tail・mktemp・tr の範囲) を dash の出力と比べる | ホスト版・stone の上 (kernel32) とも一致。既存の 5 本も両方で一致 |
+| 一時ファイル | sh6 の試験を stone で走らせた後の root を見る | `/tmp.sh6.*` も `/tmp` の下も残らない |
+| kconf1 | stone の上で hcc で組み，allnoconfig (`KCONFIG_ALLCONFIG=stage019/rv32-stone.config`)，その `.config` からの syncconfig，`rv32-stone.config` だけを `.config` にした olddefconfig を回し，上流の conf で同じ入力から作ったものと比べる | 3 つの目標とも `.config`・`include/config`・`include/generated` が一致。一時ファイルは残らない |
+| 速さ | kconf1 を組み，上の 3 つの目標を続けて回す | 像の作成と展開を含めて約 7 分 |
+| 既存の検査 | `tests/stage019/test.sh` 全体 | 100 件すべて成功 |
