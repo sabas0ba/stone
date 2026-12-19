@@ -1,6 +1,6 @@
 # cc15at --- C コンパイラ 第 15 世代 その 46
 
-`cc15as` との差は，指示付きの初期化子と `typeof` を受けることである (註を除く)。ソースは `stage015/cc15at.sc`。
+`cc15as` との差は，指示付きの初期化子と `typeof` を受けること，大きな整数リテラルを正しく読むことである (註を除く)。ソースは `stage015/cc15at.sc`。
 位置づけは [docs/stage019-linux.md](../docs/stage019-linux.md) 12 章。
 
 Linux の補助プログラム (`scripts/` の HOSTCC で組むもの) を stone の上で組むための世代である。
@@ -28,9 +28,13 @@ Linux の補助プログラム (`scripts/` の HOSTCC で組むもの) を stone
 
 `typeof (式)` と `typeof (型名)` を型指定子として受ける。`__typeof__`・`__typeof` も同じである。式は `sizeof` と同じく型だけを得て，評価しない。配列の式は配列の型のまま返す。
 
+## 大きな整数リテラル
+
+10 進の整数リテラルは 2^64 - 1 (`18446744073709551615`。20 桁) まで正しく読む。`cc15as` は 19 桁を超える桁を浮動小数点のために読み捨てたまま整数にも使い，20 桁の値が 1/10 になっていた (libc29 の `stdint.h` の `UINT64_MAX` で見つかった)。64 bit に収まらない 10 進・16 進の整数リテラルは 1 で拒む。
+
 ## ビルドチェーンは変わらない
 
-`tmp/build/` の 241 個の `.i` を訳した `.o` は `cc15as` のものと 1 バイトも変わらない。`sh` / `ed` / `mk` を訳した `.o` は `cc10l` のものと同じである。
+`tmp/build/` の 258 個の `.i` を訳した `.o` は `cc15as` のものと 1 バイトも変わらない。`sh` / `ed` / `mk` を訳した `.o` は `cc10l` のものと同じである。
 
 ## 測り方
 
@@ -38,11 +42,15 @@ Linux の補助プログラム (`scripts/` の HOSTCC で組むもの) を stone
 |---|---|
 | `tests/stage015/probe/desig.c` | 列挙子を添字にした表を順不同の指示で埋める形，配列のメンバへの `.m = {...}`，関数へのポインタ，後ろへ戻る指示と続きの値，大きさを省いた配列，局所の構造体 |
 | `tests/stage015/probe/typeofx.c` | メンバの型 (file2alias の `DEF_FIELD` の形)，配列のメンバへのポインタ，`__typeof__`，`typeof (型名)`，式を評価しないこと |
+| `tests/stage015/probe/biglit.c` | 2^63 から 2^64 - 1 までの 10 進の整数リテラル，16 進・8 進の 64 bit の値 |
+| `tests/stage015/probe/biglit2.c`・`biglit3.c` | 64 bit に収まらない 10 進・16 進の整数リテラル |
 
 | | `cc15as` | `cc15at` |
 |---|---|---|
 | `tools/diff17.sh desig` | 1 で拒む | 値が一致 |
 | `tools/diff17.sh typeofx` | 1 で拒む | 値が一致 |
+| `tools/diff17.sh biglit` | 値が違う (20 桁が 1/10) | 値が一致 |
+| `tools/diff17.sh biglit2`・`biglit3` | 受ける | 拒む (ホストも誤りにする) |
 
 ## ビルド
 
@@ -52,7 +60,7 @@ sh tools/build.sh stage015
 # cc15at0(cc15at.sc) -> cc15at    (2 段目。以降は固定点)
 ```
 
-SHA-256: 05362116ba83c9d428672e8d67b93d37c33d42f07272ad7bf86657464b7c8275
+SHA-256: bf4ed4781d374397c2880842ec48b415abba8a9003ceb32f65f23aa3f3cea66d
 
 - 対象: RV32IM，リトルエンディアン
 - ロードアドレス: 0x8000_0000 (QEMU virt, `-bios`)
