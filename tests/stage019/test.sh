@@ -320,6 +320,10 @@ for n in c env out recipe scripts kconfig; do
 done
 cmp -s tests/stage019/sh/ln-stone.expect "$out/sh/ln-stone.out"
 report $? "stone: ディレクトリへ向けた ln -s は記号リンクが無いと言って状態 1 で終わる (ln-stone.sh)"
+# 走らせた後の根に一時ファイル (here-doc・パイプ・コマンド置換の /tmp.sh6.*) と
+# mktemp の残り (/tmp の下。kconfig.sh は消している) が無い
+[ -z "$(ls -A "$out/sh/out" | grep '^tmp\.sh6\.')" ] && [ -z "$(ls -A "$out/sh/out/tmp")" ]
+report $? "stone: sh6 が一時ファイルを残さない"
 
 section "bc1: timeconst.bc と bc の部分集合 (docs/stage019-linux.md 11.8 節)"
 

@@ -1252,16 +1252,33 @@ struct iost {
   int ofd;
   char *err;
   int efd;
+  int nhd;                      /* 退避した時の here-doc の一時ファイルの数 */
 };
+
+/* here-doc の本文を置いた一時ファイル。つなぎ替えを戻す時 (iorestore) に，
+ * 退避した後に作ったものを消す */
+static char **hdtab;
+static int nhd, chd;
+
+static void hdpush(char *name) {
+  hdtab = (char **)grow(hdtab, &chd, nhd + 1, (int)sizeof *hdtab);
+  hdtab[nhd] = name;
+  nhd = nhd + 1;
+}
 
 static void iosave(struct iost *t) {
   t->in = curin; t->inpos = curinpos; t->out = curout; t->ofd = curofd;
   t->err = curerr; t->efd = curefd;
+  t->nhd = nhd;
 }
 
 static void iorestore(struct iost *t) {
   curin = t->in; curinpos = t->inpos; curout = t->out; curofd = t->ofd;
   curerr = t->err; curefd = t->efd;
+  while (nhd > t->nhd) {
+    nhd = nhd - 1;
+    unlink(hdtab[nhd]);
+  }
 }
 
 /* つなぎ替えの先を作る (app が 0 なら切り詰める)。作れなければ -1 */
@@ -2938,6 +2955,7 @@ static int applyrd(int r0, int rn) {
         close(fd);
       }
       setin(sdup0(tn));
+      hdpush(curin);
     }
   }
   return 0;
