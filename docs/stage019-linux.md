@@ -639,7 +639,7 @@ DST が既にあるディレクトリなら中に SRC の最後の成分の名�
 | mktemp・date | gen_initramfs_list.sh (`date -d`) |
 | find | firmware_loader の Makefile |
 
-**補助プログラムが使う libc。** libc28 に無いもの: `popen`・`pclose`，`rename` (kernel32 にも無い)，`getopt`・`optarg`・`optind`，`perror`，`strndup`，`strsep`，`S_IFLNK`・`S_IFCHR`・`S_IFBLK`・`S_IFIFO`・`S_IFSOCK`，`mmap` (modpost・file2alias はファイルを `PROT_WRITE`・`MAP_PRIVATE` で写す)，見出しの `elf.h`・`netinet/in.h`・`stdbool.h`。
+**補助プログラムが使う libc。** libc28 に無いもの: `popen`・`pclose`，`rename` (kernel32 にも無い)，`getopt`・`optarg`・`optind`，`perror`，`strndup`，`strsep`，`vprintf` (fixdep)，`S_IFLNK`・`S_IFCHR`・`S_IFBLK`・`S_IFIFO`・`S_IFSOCK`，`mmap` (modpost・file2alias はファイルを `PROT_WRITE`・`MAP_PRIVATE` で写す)，見出しの `elf.h`・`netinet/in.h`・`stdbool.h`・`stdint.h` (file2alias・sumversion)。libc28 の `sscanf` は `%d` しか読まず，gen_init_cpio が一覧の行を読む `%s`・`%o`・`%u`・`%c`・`%n` と幅を読まない。
 
 **補助プログラムが使う構文。** 各単位を libc28 の見出しで前処理し，最上位の宣言・定義ごとに cc15as にかけた。cc15as が断ったのは指示付きの初期化子 (gen_init_cpio の 2 つの表，modpost の `export_list`・`sectioncheck`) と typeof (file2alias の 17 個の関数。`DEF_FIELD` の形) だけである。そのほかに断ったものは libc の不足 (上の `S_IF*` と `getopt`) による。
 
@@ -647,7 +647,7 @@ DST が既にあるディレクトリなら中に SRC の最後の成分の名�
 
 ### 12.3 cc15at
 
-cc15as に指示付きの初期化子と `typeof` を足した世代である ([stage015/cc15at.md](../stage015/cc15at.md))。上流の補助プログラムは書き換えずに組む。
+cc15as に指示付きの初期化子と `typeof` を足し，大きな整数リテラルを正しく読むようにした世代である ([stage015/cc15at.md](../stage015/cc15at.md))。10 進の整数リテラルは 2^64 - 1 (20 桁) まで読み，64 bit に収まらない 10 進・16 進の整数リテラルは拒む。上流の補助プログラムは書き換えずに組む。
 
 | 単位 | 最上位の項目 | cc15at が断るもの | 理由 |
 |---|---|---|---|
@@ -666,8 +666,8 @@ cc15as に指示付きの初期化子と `typeof` を足した世代である ([
 | 何を | どう | 結果 |
 |---|---|---|
 | 固定点 | cc15as → cc15at0 → cc15at，cc15at で自分を訳し直す | 一致 |
-| ビルドチェーン | `tmp/build/` の 241 個の `.i` を cc15as と cc15at で訳す | 241 個すべて同じ `.o` |
-| 値 | `tools/diff17.sh` の probe desig・typeofx をホストの gcc と比べる | 一致 |
+| ビルドチェーン | `tmp/build/` の 258 個の `.i` を cc15as と cc15at で訳す | 258 個すべて同じ `.o` |
+| 値 | `tools/diff17.sh` の probe desig・typeofx・biglit をホストの gcc と比べる。biglit2・biglit3 (64 bit に収まらないリテラル) はホストも誤りにすることを見る | 一致 |
 
 ### 12.4 進め方 (2026-12-18)
 
@@ -691,7 +691,8 @@ libc29 は libc28 に 12.2 の不足を足した世代である。
 | `mmap`・`munmap` | `MAP_PRIVATE` だけを受け，領域を確保してファイルの内容を写す (`MAP_ANONYMOUS` は 0 で埋める)。`off` は 4096 の倍数でなければ `EINVAL`。ファイルの位置は戻す。`MAP_SHARED` は `EINVAL` |
 | `elf.h` | System V ABI の値で書く。32・64 ビットの見出し・節・記号・再配置の型と，補助プログラムが使う定数とマクロ |
 | `netinet/in.h` | `htonl`・`ntohl`・`htons`・`ntohs` をバイトの入替えのマクロで置く |
-| そのほか | `getopt`・`optarg`・`optind`・`opterr`・`optopt`，`strndup`，`strsep`，`perror`，`S_IF*`，`stdbool.h` |
+| `sscanf`・`vsscanf` | C89 の書式を読む: 変換 `d`・`i`・`u`・`o`・`x`・`X`・`s`・`c`・`n`・`%`・`[...]`，`*`，幅，長さの `h`・`l`。浮動小数点は読まない。最初の変換の前に入力が尽きれば `EOF` |
+| そのほか | `getopt`・`optarg`・`optind`・`opterr`・`optopt`，`strndup`，`strsep`，`perror`，`vprintf`，`S_IF*`，`stdbool.h`，`stdint.h` (`inttypes.h` はこれを読む) |
 
 確かめたこと:
 
@@ -701,3 +702,31 @@ libc29 は libc28 に 12.2 の不足を足した世代である。
 | 振舞い | `rename`・`popen`・`mmap` の各場合を出すプログラムを同じく比べる。一時ファイルが残らないこと | 一致，残らない |
 | kconf1 | cc15at と libc29 で訳してリンクする | 未定義の記号なし (走らせるのは段 2 の残り) |
 | 既存の検査 | `tests/stage019/test.sh` 全体 (kernel32 を変えたため) | 78 件すべて成功 |
+
+### 12.6 HOSTCC の駆動 hcc (段 2)
+
+stone の上で Kbuild の `HOSTCC` に置く駆動である (`stage019/hcc.c`)。Kbuild が補助プログラムを組む gcc の命令行をそのまま受け，stone の OS のコマンドを順に起動する。
+
+| 項目 | 決定 |
+|---|---|
+| 置き場 | 駆動は `/bin/hcc`。道具と libc29 は `/lib/hcc` (環境変数 `HCC_LIB` で変える) の下に `npp1`・`cc15at`・`ld17`・`include/`・`obj/` として置く。`tools/hcc19.sh root <root>` が置く |
+| 前処理 | npp1 に `-nostdinc -isystem /lib/hcc/include` を与える。処理系が前もって定義するマクロは渡さない |
+| 訳し | cc15at を ld16 で `E` の前置部と組み直した OS のコマンド (`cc15atcmd`。stage017 の cmdlink と同じ方法)。入力の終わりを 004 で知るので，hcc が npp1 の出力の末尾に足す |
+| 結合 | `ld17cmd`。`obj/` にある libc29 の部品 (`l29_src_morecore.o` を除く。`posix_morecore` と名前がぶつかる) と `rt64.o`・`rtfp.o` を名前の順に先に並べ，命令行の `.o` と訳した `.o` を後に並べる。ld17 は渡したものをすべて組む |
+| 受ける命令行 | `-c`，`-E`，`-o`，`.c` と `.o` の混ざった結合，`-I`・`-isystem`・`-iquote`・`-include`・`-D`・`-U`，`-Wp,-MMD,<f>`・`-Wp,-MD,<f>`・`-MD`・`-MMD`・`-MF`・`-MT`。`-W*`・`-O*`・`-f*`・`-std=`・`-g` などは読み捨てる。`-x` は `c` だけを受け，ほかの言語は誤り (`scripts/gcc-plugin.sh` の C++ の確かめを通さない)。`-S` と `-l` は誤り |
+| 依存の記録 | 目標は gcc と同じく，`-c` と `-E` では出力の名前，結合では入力の名前の `.o` (ディレクトリを除く) |
+| 誤り | cc15at か ld17 が失敗したら，それが出力に書いた診断を標準エラーへ写し，出力を消す |
+| 中間のファイル | 出力の名前に `.hcc.<番号>.i`・`.hcc.<番号>.o`・`.hcc.ld` を足した所に置き，終わりに消す。出力が `/dev/` の下にある時と出力の無い時は作業の場所の `hcc-tmp-<pid>` を使う |
+| 問合せ | `--version`・`-dumpversion`・`-print-file-name=`・`-v` に答える |
+| `HOST_ELFCLASS` | stone は ILP32 なので，mk_elfconfig は `ELFCLASS32` を出す。5.4 の `scripts/mod` はこの値を使わない。木の中の基準との違いはこの 1 行だけとして扱う |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| hcc | 二つの単位を `-c` で訳して結合したもの，二つの `.c` から直に結合したものを kernel32 の上で走らせ，ホストの gcc と glibc の出力と比べる (`sscanf`・`vprintf`・`stdint.h`) | 一致 |
+| 依存の記録 | `-Wp,-MMD` の `.d` を gcc のものと比べる | 一致 |
+| cc15atcmd | stone の上の hcc が訳した `.o` を，同じ `.i` を素の実行の cc15at で訳したものと比べる | 一致 |
+| 補助プログラム | fixdep・mk_elfconfig・modpost (3 単位)・gen_init_cpio を stone の上で Kbuild の命令行のまま組み，Kbuild がホストの gcc で組んだものと同じ入力で走らせて比べる (fixdep の `.cmd`，gen_init_cpio の既定の一覧の cpio，modpost の `vmlinux.o` の `Module.symvers` と診断，mk_elfconfig の `elfconfig.h`) | 一致。`elfconfig.h` は `HOST_ELFCLASS` の 1 行だけ違う |
+| 速さ | 上の 7 単位を stone の上で組んで走らせる | 起動を含めて約 1 分 |
+| 既存の検査 | `tests/stage019/test.sh` 全体 | 91 件すべて成功 |
