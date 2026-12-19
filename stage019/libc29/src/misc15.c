@@ -141,44 +141,4 @@ double fabs(double d)
     return x.d;
 }
 
-/* ---- sscanf (tcc が使う "%d.%d.%d" の形だけ) ---- */
-
-int sscanf(char *s, char *fmt, ...)
-{
-    va_list ap;
-    int n;
-    int i;
-    int v;
-    int neg;
-    int *out;
-
-    va_start(ap, fmt);
-    n = 0;
-    i = 0;
-    while (*fmt) {
-        if (fmt[0] == '%' && fmt[1] == 'd') {
-            fmt = fmt + 2;
-            neg = 0;
-            if (s[i] == '-') { neg = 1; i = i + 1; }
-            if (s[i] < '0' || s[i] > '9') break;
-            v = 0;
-            while (s[i] >= '0' && s[i] <= '9') {
-                v = v * 10 + (s[i] - '0');
-                i = i + 1;
-            }
-            out = va_arg(ap, int *);
-            if (neg) *out = 0 - v;
-            else *out = v;
-            n = n + 1;
-        } else if (*fmt == ' ') {
-            fmt = fmt + 1;
-            while (s[i] == ' ' || s[i] == '\t') i = i + 1;
-        } else {
-            if (s[i] != *fmt) break;
-            fmt = fmt + 1;
-            i = i + 1;
-        }
-    }
-    va_end(ap);
-    return n;
-}
+/* sscanf は第 29 世代で misc29.c へ移し，書式の全体を読めるようにした */
