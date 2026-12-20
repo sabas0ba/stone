@@ -33,6 +33,7 @@ stone() {
     rm -rf "$work"
     mkdir -p "$work/root/bin" "$work/root/t/src" "$work/root/t/out"
     cp tmp/build/mk21 "$work/root/mk21"
+    cp tmp/build/mk21 "$work/root/bin/make"
     cp tmp/build/sh6 "$work/root/bin/sh"
     cp "$t"/*.mk "$t/in" "$work/root/t/"
     cp "$t"/src/* "$work/root/t/src/"
@@ -50,10 +51,12 @@ stone() {
         echo "/mk21 -n -f dryrun.mk"
         echo 'echo "== env"'
         echo "/mk21 -s -f env.mk"
+        echo 'echo "== name"'
+        echo "/bin/sh -c 'make -s -f name.mk'"
         echo 'echo "== end"'
     } > "$work/root/go.sh"
     OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$work/root" "$work/out"
-    for n in vars rules uptodate uptodate2 dryrun env; do
+    for n in vars rules uptodate uptodate2 dryrun env name; do
         sed -n "/^== $n\$/,/^== /p" "$work/out.console" | sed '1d;$d' > "$work/$n.out"
     done
 }
