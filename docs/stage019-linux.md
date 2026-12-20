@@ -793,3 +793,31 @@ sed4 は sed3 (stage017) を全文複製した sed の新しい世代である (
 | Kbuild | mk21・sh6・bc1・sed4 のホスト版で回す | GNU make で回したものと 1,260 個が一致。sed だけが違う mk21・sh6・bc1 のものと木全体 (1,531 個) が一致。sed3 を置くと vmlinux の目標が失敗する |
 | PATH | stone の上の sh6 で `command -v sed`，PATH を消した `sed`，`PATH=/nowhere sed`，PATH の先の `#!` の無い台本，`./hello` を走らせる | `/bin/sed` と答える，`/bin` を探す，127，`/bin/sh` で読む，PATH を引かない |
 | 既存の検査 | `tests/stage019/test.sh` 全体 | 128 件すべて成功 |
+
+### 12.9 Kbuild の台本が呼ぶ道具 (段 2)
+
+木の中の Kbuild は台本から cut・sha1sum・date・find を呼ぶ。sh6 はこれらを道具として持つ (組込みと同じく PATH を探さない)。
+
+| 呼ぶ所 | 形 |
+|---|---|
+| scripts/mkcompile_h | `cut -b -64` (UTS_TRUNCATE) |
+| scripts/atomic/check-atomics.sh | `echo '' \| sha1sum -` (有無の確かめ) と `sed '$d' 見出し \| sha1sum` |
+| usr/gen_initramfs_list.sh | `date -d"$KBUILD_BUILD_TIMESTAMP" +%s` (cpio の時刻) |
+| drivers/base/firmware_loader/builtin/Makefile | `find $(obj) -name \*.gen.S` (clean-files) |
+
+| 道具 | 決定 |
+|---|---|
+| `cut` | `-b`・`-c`・`-f` の並び (`N`・`N-`・`-M`・`N-M` を `,` で並べる)，`-d 字`・`-s`。選択肢の値は同じ語の残りか次の語。`-c` は `-b` と同じ (字を 1 バイトと見る)。ファイルか `-` (標準入力)。並びが無いか読めなければ状態 1 |
+| `sha1sum` | FIPS 180-4 の SHA-1。ファイルか `-`，無ければ標準入力。`<40 桁の 16 進>  <名前>` を出し，標準入力の名前は `-`。開けないファイルがあれば状態 1 |
+| `date` | `-d 文字列`・`-d文字列`・`--date=文字列` と `+書式`。`-u` は読み捨てる。時刻の帯は UTC だけ。文字列は `@秒`，date の既定の出力の形 (`[曜日] 月名 日 時:分[:秒] [UTC\|GMT] 年`)，`年-月-日 [時:分[:秒]] [UTC\|GMT\|Z]`。書式は `%s %Y %y %m %d %e %H %M %S %j %u %w %a %b %F %T %%`，既定は `%a %b %e %H:%M:%S UTC %Y`。今の時刻は読まないので `-d` が無ければ状態 1。読めない文字列は状態 1。stone の long は 32 bit なので秒は 1901-12-13 20:45:52 から 2038-01-19 03:14:07 まで |
+| `find` | 経路 (無ければ `.`) と，左から AND で結ぶ `-name 型`・`-type d\|f\|l`・`-print`，および `-maxdepth N`・`-mindepth N`。`-print` が無ければ真になった経路を出す。型は経路展開と同じ照合。ディレクトリの中は readdir の順に辿る。無い経路は状態 1 |
+| stone の確かめの root | `tools/sh6.sh stone` は sed4 を `/bin/sed` に置く |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| 道具 | tests/stage019/sh/kbtools.sh (上の 4 つの呼ぶ形，SHA-1 の詰め物の境目の 55・56・64 バイトと 1000 バイト，閏日・1970 年より前・2038 年の境，find の各主) を dash と GNU coreutils 9.4・findutils 4.9 の出力と比べる | ホスト版・stone の上 (kernel32) とも一致。既存の 6 本も両方で一致 |
+| check-atomics.sh | 木の 3 つの生成された見出しの末尾の和を，ホスト版の sh6 の sha1sum で確かめる | 警告なし (和が一致) |
+| Kbuild | mk21・sh6・bc1 と，mk21・sh6・bc1・sed4 のホスト版で回す。sh6 の道具が上の 3 つの台本の呼出しを受ける | GNU make で回したものと 1,260 個が一致。木全体 (1,531 個) も 12.8 と同じく一致 |
+| 既存の検査 | `tests/stage019/test.sh` 全体 | 130 件すべて成功 |
