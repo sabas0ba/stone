@@ -3091,7 +3091,12 @@ static int runsimple(int n) {
    * そのまま終わる (stone は自分の像を置き換えられないので，走らせた
    * 後で抜ける)。EXIT の trap は走らせない (dash と同じ) */
   if (argc_ > 0 && strcmp(argv_[0], "exec") == 0) {
-    for (i = 0; i < nassign; i = i + 1) vset(an[i], av_[i]);
+    /* 代入は恒久である。命令があればその環境へも輸出する (dash と同じ。
+     * 命令が無ければ輸出しない) */
+    for (i = 0; i < nassign; i = i + 1) {
+      vset(an[i], av_[i]);
+      if (argc_ > 1) vfind(an[i])->exp = 1;
+    }
     if (argc_ == 1) { st = 0; goto done; }
     for (i = 1; i < argc_; i = i + 1) argv_[i - 1] = argv_[i];
     argc_ = argc_ - 1;
