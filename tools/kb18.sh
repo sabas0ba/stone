@@ -11,6 +11,8 @@
 #       KB18_BC に bc1 (ホスト版) の経路を与えると bc をそれにする。KB18_SH を
 #       与えたときは環境を stone と同じく小さくして回す (env -i から始める。
 #       sh6 の環境の器は 32 KiB。docs/stage019-linux.md 11.9)
+#       KB18_SED に sed4 (ホスト版) の経路を与えると，PATH の先頭に置いた sed を
+#       それにする (docs/stage019-linux.md 12.8)
 #       KB18_INTREE を与えると O= を使わず，<出力> に写した上流の木の中で組む
 #       (stone の上での組み方。docs/stage019-linux.md 12.1)
 #
@@ -76,7 +78,8 @@ make_tools() {
     chmod +x "$d"/riscv32-stone-*
 }
 
-# make を走らせる。KB18_SH があれば sh・bc を差し替え，環境を小さくする
+# make を走らせる。KB18_SH があれば sh・bc を差し替え，環境を小さくする。
+# KB18_SED があれば sed を差し替える
 mkrun() {
     if [ -n "${KB18_SH:-}" ]; then
         env -i PATH="$out/kb18/sh-bin:$PATH" HOME="${HOME:-/}" \
@@ -84,6 +87,8 @@ mkrun() {
             KBUILD_BUILD_TIMESTAMP="$KBUILD_BUILD_TIMESTAMP" \
             KBUILD_BUILD_USER="$KBUILD_BUILD_USER" KBUILD_BUILD_HOST="$KBUILD_BUILD_HOST" \
             "$mk" "$@" SHELL=sh
+    elif [ -n "${KB18_SED:-}" ]; then
+        PATH="$out/kb18/sh-bin:$PATH" "$mk" "$@"
     else
         "$mk" "$@"
     fi
@@ -103,6 +108,11 @@ run_build() {
             [ -x "$KB18_BC" ] || die "bc1 が無い: $KB18_BC"
             ln -sf "$KB18_BC" "$out/kb18/sh-bin/bc"
         fi
+    fi
+    if [ -n "${KB18_SED:-}" ]; then
+        [ -x "$KB18_SED" ] || die "sed4 が無い: $KB18_SED"
+        mkdir -p "$out/kb18/sh-bin"
+        ln -sf "$KB18_SED" "$out/kb18/sh-bin/sed"
     fi
     # make は KB18_MAKE で替えられる (mk21 のホスト版と GNU make を比べる。
     # docs/stage019-linux.md 10 章)

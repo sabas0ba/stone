@@ -1,0 +1,15 @@
+	.file	"offsets.c"
+	.text
+	.align	2
+	.globl	main
+main:
+ #APP
+	.ascii "->SAMPLE_A 16 offsetof(struct sample, a)"
+	.ascii "->SAMPLE_B $24 offsetof(struct sample, b)"
+	.ascii "->"
+	.ascii "->#Second group"
+	.ascii "->SAMPLE_SIZE #40 sizeof(struct sample)"
+  	 .ascii	"->SAMPLE_C 8 offsetof(struct sample, c)"
+ #NO_APP
+	ret
+	.ident	"GCC: (GNU) 4.6.4"
