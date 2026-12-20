@@ -319,13 +319,14 @@ section "mk21: 小さな記述を stone の上で走らせる (docs/stage019-lin
 
 # 期待はホストの GNU make 4.4.1 で作り，ホスト版の mk21 とも一致を確かめた
 sh tools/mk21.sh stone "$out/mk" > "$out/mk.log" 2>&1
-for n in vars rules uptodate dryrun env; do
+for n in vars rules uptodate dryrun env name; do
     case "$n" in
     vars) what="変数・関数・条件・define と eval・define の命令の分割" ;;
     rules) what="型規則・静的型規則・順序だけの依存・目標特有と型特有の変数・VPATH・複数の目標の型規則・二次展開・重なった依存・:: の規則" ;;
     uptodate) what="依存の順に作る" ;;
     dryrun) what="-n でも読み込む記述を作り直す" ;;
     env) what="輸出した変数が sh6 を経て子の mk21 の環境に届く (kernel32・libc28)" ;;
+    name) what="PATH から起動した make の \$(MAKE) が起動した名前のままで，子の make も PATH から起動する" ;;
     esac
     cmp -s "tests/stage019/mk/$n.expect" "$out/mk/$n.out"
     report $? "stone: $n.mk ($what) が GNU make と同じ出力を出す"
@@ -704,6 +705,23 @@ if [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x "$kbin/
     report $? "kconf1: Kconfig の \$(shell) が一時ファイルを残さない"
 else
     echo "skip Linux のソースか conf か 5 の Kbuild の生成物が無い。**kconf1 は stone の上で検査していない**"
+fi
+
+section "補助プログラム: stone の上で上流の Makefile から組み，ホストで組んだものと一致する (docs/stage019-linux.md 12.10)"
+
+# 基準はホストの GNU make・gcc (HOSTCC)・ホスト版の ncc で木の中に組んだもの。
+# stone の上では mk21・sh6・hcc・ncc が同じ目標を同じ経路で組む
+if [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x tmp/npp1/ncc ]; then
+    kt=$repo_root/$out/kb19/tree
+    rm -rf "$out/kb19"
+    sh tools/kb19.sh ref "$kt" > "$out/kb19.ref.log" 2>&1
+    report $? "補助プログラム: ホストで基準を組む (lib/crc32.o・usr/initramfs_data.o まで)"
+    sh tools/kb19.sh run "$kt" "$repo_root/$out/kb19/w" > "$out/kb19.run.log" 2>&1
+    report $? "補助プログラム: stone の上で kconf1・allnoconfig・syncconfig・make が状態 0 で終わる"
+    sh tools/kb19.sh cmp "$kt" "$out/kb19/w/res$kt" > "$out/kb19.cmp.log" 2>&1
+    report $? "補助プログラム: 生成物の名前と中身が基準と一致する (補助プログラムそのものとその記録は除く)"
+else
+    echo "skip Linux のソースか conf か ncc のホスト版が無い。**補助プログラムは stone の上で検査していない**"
 fi
 
 summary

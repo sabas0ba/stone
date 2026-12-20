@@ -15,6 +15,8 @@
 #       それにする (docs/stage019-linux.md 12.8)
 #       KB18_INTREE を与えると O= を使わず，<出力> に写した上流の木の中で組む
 #       (stone の上での組み方。docs/stage019-linux.md 12.1)
+#       KB18_GOALS を与えると vmlinux と Image の代わりにその目標を組む
+#       (補助プログラムだけを組む段。同 12.10)
 #
 #   kb18.sh cmp <出力 1> <出力 2>
 #       2 つの出力の生成物と依存の記録を比べる
@@ -142,10 +144,12 @@ run_build() {
             || die "設定の目標が失敗した ($out/kb18/config.out)"
     fi
     # Image は arch/riscv/boot の objcopy -O binary (起動に使う。docs/stage018-ncc.md 17 章)
-    if mkrun -k -C "$src" "$@" V=1 vmlinux Image > "$out/kb18/build.out" 2>&1; then
-        echo "kb18.sh: vmlinux と Image ができた ($out/vmlinux，$out/arch/riscv/boot/Image)"
+    goals=${KB18_GOALS:-vmlinux Image}
+    # shellcheck disable=SC2086 # 目標は語に分ける
+    if mkrun -k -C "$src" "$@" V=1 $goals > "$out/kb18/build.out" 2>&1; then
+        echo "kb18.sh: $goals ができた ($out)"
     else
-        echo "kb18.sh: vmlinux の目標が失敗した ($out/kb18/build.out)" >&2
+        echo "kb18.sh: $goals の目標が失敗した ($out/kb18/build.out)" >&2
         return 1
     fi
 }
