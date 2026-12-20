@@ -1,0 +1,75 @@
+-- cut
+#define UTS_VERSION "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz01"
+short
+elo
+ord
+lo
+ld
+b:d
+c:d
+a:b
+nodelim
+y
+y
+two
+one	three
+bad list st=1
+no list st=1
+-- sha1sum
+probe st=0
+adc83b19e793491b1c6ea0fd8b46cd9f32e592fc  -
+a9993e364706816aba3e25717850c26c9cd0d89d  -
+da39a3ee5e6b4b0d3255bfef95601890afd80709  -
+45954e5a7a6882b801893e9080d245e7df939117  -
+03daa315d97fd5a38e4ae0f0f643cadf756eeaef  -
+cb4dd3daca2d6f2544bc0daa6bebb78aed0bd034  -
+c3efa690fa3fdd2e2526853eed670538ea127638  big
+[5e841ee02c64eb30f882676939a7b6bccc06c326]
+[0123]
+7f58c72bfe8e716d9c47a998de6a1402cebd5e3d  hdr
+c3efa690fa3fdd2e2526853eed670538ea127638  big
+missing st=1
+-- date
+timestamp=[0]
+1797683696
+1709251199
+Fri Dec 19 12:34:56 UTC 2025
+1970-01-01 00:00:00
+1969-12-31_23:59:59
+2024-02-29 23:59:59 Thu Feb 29 060 4 4 24
+951868800
+-14182940
+2147483647
+% 1609459200
+bad=[]
+-- find
+d/a.gen.S
+d/x/b.gen.S
+d/a.gen.S
+d/x/b.gen.S
+d/x/c.S
+d/z/gen.S
+d
+d/x
+d/x/y
+d/z
+d/x/c.S
+d/x
+d/x/b.gen.S
+d/x/c.S
+d/x/y
+d
+d/a.gen.S
+d/x
+d/z
+d/x/b.gen.S
+d/x/c.S
+d/z/gen.S
+d/a.gen.S
+d/x/b.gen.S
+./x/b.gen.S
+.
+./x
+./x/y
+./z
+missing st=1

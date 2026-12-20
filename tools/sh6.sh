@@ -11,7 +11,8 @@
 # `env -i PATH=/usr/bin:/bin dash <台本> dash` として作った。stone だけの台本の
 # 期待は手で書いた (ホストと振舞いが違う所を見るため)。
 #
-# stone の上では sh6 を /bin/sh に置き，go.sh (sh2) から台本ごとに起動する。
+# stone の上では sh6 を /bin/sh に，sed4 を /bin/sed に置き，go.sh (sh2) から
+# 台本ごとに起動する。
 # 出力は端末に出して console から台本ごとに切り出す (tools/mk21.sh と同じ)。
 set -eu
 
@@ -19,7 +20,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 HOSTCC=${HOSTCC:-gcc}
 t=tests/stage019/sh
-scripts="c env out recipe scripts kconfig"
+scripts="c env out recipe scripts kconfig kbtools"
 # stone の上だけで走らせる台本 (期待は手で書いた。ホストと振舞いが違う所を見る)
 stone_only="ln-stone"
 
@@ -50,13 +51,15 @@ check_host() {
 
 stone() {
     work=$1
-    for f in sh6 sh2.bin kernel32.bin; do
+    for f in sh6 sed4 sh2.bin kernel32.bin; do
         [ -s "tmp/build/$f" ] || die "stone の生成物が無い: tmp/build/$f (sh tools/build.sh stage019)"
     done
     rm -rf "$work"
     # mktemp の既定の置き場 (${TMPDIR:-/tmp}) を根に作っておく
     mkdir -p "$work/root/bin" "$work/root/t" "$work/root/tmp"
     cp tmp/build/sh6 "$work/root/bin/sh"
+    # kbtools.sh の sed '$d' (check-atomics.sh の形) は /bin/sed の sed4 で回す
+    cp tmp/build/sed4 "$work/root/bin/sed"
     for n in $scripts $stone_only; do cp "$t/$n.sh" "$work/root/t/"; done
     {
         echo "cd /t"

@@ -79,6 +79,11 @@
 #      見つからなければ 127 を返すこと。Kbuild を mk21・sh6・bc1・sed4 の
 #      ホスト版で回した出力が GNU make のものと一致し，sed だけが違う 17 の
 #      ものと木全体が一致すること
+#  23. sh6 の道具の cut・sha1sum・date・find が Kbuild の台本の呼ぶ形
+#      (mkcompile_h の cut -b -64・check-atomics.sh の sha1sum・
+#      gen_initramfs_list.sh の date -d・firmware_loader の find -name) で
+#      dash と GNU coreutils・findutils と同じ出力を出すこと。ホスト版と stone
+#      の上の sh6 の両方で見る (13 の節。同 12.9 節)
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -335,7 +340,7 @@ sh tools/sh6.sh host > /dev/null 2>&1
 report $? "host: sh6 をホストの cc で組む"
 sh tools/sh6.sh check-host "$out/sh-host" > /dev/null 2>&1
 sh tools/sh6.sh stone "$out/sh" > "$out/sh.log" 2>&1
-for n in c env out recipe scripts kconfig; do
+for n in c env out recipe scripts kconfig kbtools; do
     case "$n" in
     c) what="-c 文字列 [名前 [引数]] と終了状態" ;;
     env) what="export・unset・前置の代入と，子と孫への環境の受け渡し" ;;
@@ -343,6 +348,7 @@ for n in c env out recipe scripts kconfig; do
     recipe) what="レシピの構文 (trap・kill・\$\$・set -e・( )・printf・cmp ほか) と伸びる表" ;;
     scripts) what="Kbuild の台本が使う head・cat・expr・rm -r・ln・read・sort -n・set -x (rm -r は kernel32 の rmdir)" ;;
     kconfig) what="Kconfig の \$(shell) と台本が使う command・env・tail・mktemp・tr の範囲と，台本を名前で走らせること" ;;
+    kbtools) what="Kbuild の台本が呼ぶ cut -b・sha1sum・date -d・find -name" ;;
     esac
     cmp -s "tests/stage019/sh/$n.expect" "$out/sh-host/$n.out"
     report $? "host: $n.sh ($what) が dash と同じ出力を出す"
