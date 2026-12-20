@@ -49,6 +49,10 @@
  *     入れ子の sh6 と名前が重ならない。here-doc の一時ファイルは
  *     つなぎ替えを戻すときに消す
  *
+ * 第 4 段 (12.8) で，組込みと道具に無く斜線を含まない名前を stone の上
+ * でも PATH から探すようにした (PATH が無ければ /bin)。探した経路を
+ * spawn に渡し，argv[0] は名前のままにする。
+ *
  * 以下は sh5 の註である。
  *
  * `sh4` との差は 1 つ —— **経路展開 (glob) を持つ**。
@@ -99,6 +103,49 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* 外部コマンドの名前を経路にする (12.8)。斜線を含む名前は実行できれば
+ * そのまま，含まない名前は環境 envp の PATH の各ディレクトリから探す
+ * (POSIX 2.9.1.1。空の項目は今のディレクトリ)。PATH が無ければ
+ * ホストでは /usr/bin:/bin，stone では /bin を探す。見つからなければ 0 */
+#ifdef SH_HOST
+#define DEFPATH "/usr/bin:/bin"
+#else
+#define DEFPATH "/bin"
+#endif
+#define MAXFOUND 4096
+static char foundpath[MAXFOUND];
+
+static char *pathfind(char *name, char **envp) {
+  char *pth;
+  char **e;
+  int nl;
+  if (strchr(name, '/') != 0) {
+    if (access(name, X_OK) == 0) return name;
+    return 0;
+  }
+  pth = DEFPATH;
+  for (e = envp; *e != 0; e = e + 1)
+    if (strncmp(*e, "PATH=", 5) == 0) { pth = *e + 5; break; }
+  nl = (int)strlen(name);
+  while (*pth) {
+    char *end;
+    int dl;
+    end = strchr(pth, ':');
+    if (end != 0) dl = (int)(end - pth);
+    else dl = (int)strlen(pth);
+    if (dl == 0) { foundpath[0] = '.'; dl = 1; }
+    else if (dl < MAXFOUND) memcpy(foundpath, pth, (size_t)dl);
+    if (dl + 1 + nl + 1 <= MAXFOUND) {
+      foundpath[dl] = '/';
+      strcpy(foundpath + dl + 1, name);
+      if (access(foundpath, X_OK) == 0) return foundpath;
+    }
+    if (end == 0) break;
+    pth = end + 1;
+  }
+  return 0;
+}
+
 #ifdef SH_HOST
 /* ホストで組むときの spawnf (11.3・11.5)。stone の libc28 と同じ受け方を
  * する: in・out・err はファイル名で，0 なら受け継ぎ，名前なら開き直す
@@ -106,8 +153,8 @@
  * 切り詰め)。SPAWN_O2・SPAWN_E1 は名前の無い fd 1・2 を親の fd 2・1 に
  * する。子が終わるのを待って終了状態を返し，起動できなければ -1 を返す。
  *
- * stone との違いは 1 つで，斜線を含まない名前は環境の PATH から探す。
- * stone のカーネルは名前をそのままファイルとして引く */
+ * 斜線を含まない名前は pathfind で PATH から探す (stone の上でも同じ。
+ * 12.8) */
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -117,34 +164,6 @@ extern char **environ;
 #define SPAWN_EAPP 2
 #define SPAWN_E1   4
 #define SPAWN_O2   8
-
-static char hostpath[4096];
-
-static char *hostfind(char *name, char **envp) {
-  char *pth;
-  char **e;
-  if (strchr(name, '/') != 0)
-    return access(name, X_OK) == 0 ? name : 0;
-  pth = "/usr/bin:/bin";
-  for (e = envp; *e != 0; e = e + 1)
-    if (strncmp(*e, "PATH=", 5) == 0) { pth = *e + 5; break; }
-  while (*pth) {
-    char *end;
-    int dl;
-    end = strchr(pth, ':');
-    dl = end ? (int)(end - pth) : (int)strlen(pth);
-    if (dl == 0) { hostpath[0] = '.'; dl = 1; }
-    else memcpy(hostpath, pth, (size_t)dl);
-    if (dl + 1 + strlen(name) + 1 <= sizeof hostpath) {
-      hostpath[dl] = '/';
-      strcpy(hostpath + dl + 1, name);
-      if (access(hostpath, X_OK) == 0) return hostpath;
-    }
-    if (end == 0) break;
-    pth = end + 1;
-  }
-  return 0;
-}
 
 static void hostredir(char *name, int fd, int flags) {
   int nf;
@@ -160,7 +179,7 @@ static int spawnf(char *path, char **argv, char *in, char *out, char *err,
   int stt;
   char *full;
   if (envp == 0) envp = environ;
-  full = hostfind(path, envp);
+  full = pathfind(path, envp);
   if (full == 0) return -1;
   pid = fork();
   if (pid < 0) return -1;
@@ -3109,10 +3128,10 @@ done:
   return st;
 }
 
-/* 台本を走らせる argv を作る。av[0] の先頭が "#!解釈系 [引数]" なら
- * {解釈系, [引数,] av[0], av[1]...}，そうでなければ {"/bin/sh", av[0], ...}。
+/* 台本 path を走らせる argv を作る。path の先頭が "#!解釈系 [引数]" なら
+ * {解釈系, [引数,] path, av[1]...}，そうでなければ {"/bin/sh", path, ...}。
  * 引数は Linux と同じく解釈系の後ろの残りを 1 つとして渡す */
-static char **scriptargv(int ac, char **av) {
+static char **scriptargv(char *path, int ac, char **av) {
   char **sv;
   char hb[256];
   char *ip;
@@ -3123,7 +3142,7 @@ static char **scriptargv(int ac, char **av) {
   int j;
   ip = "/bin/sh";
   ia = 0;
-  fd = open(av[0], O_RDONLY);
+  fd = open(path, O_RDONLY);
   if (fd >= 0) {
     n = (int)read(fd, hb, sizeof hb - 1);
     close(fd);
@@ -3152,7 +3171,8 @@ static char **scriptargv(int ac, char **av) {
   j = 0;
   sv[j] = ip; j = j + 1;
   if (ia != 0) { sv[j] = ia; j = j + 1; }
-  for (k = 0; k < ac; k = k + 1) { sv[j] = av[k]; j = j + 1; }
+  sv[j] = path; j = j + 1;
+  for (k = 1; k < ac; k = k + 1) { sv[j] = av[k]; j = j + 1; }
   sv[j] = 0;
   return sv;
 }
@@ -3232,17 +3252,30 @@ static int runcmd(int fun) {
   /* 輸出された変数だけを環境として渡す (11.3)。spawnf は envp が 0 なら
    * environ を渡すので，空の環境でも 0 ではなく {0} を渡す */
   errno = 0;
+#ifdef SH_HOST
   st = spawnf(av[0], av, curin, curout, curerr, buildenv(), fl);
-  if (st < 0 && errno == ENOEXEC) {
-    /* ELF でないファイルは台本として読ませる。カーネルは #! を見ないので，
-     * 先頭が #! なら書かれた解釈系 (と引数 1 つ) で，そうでなければ
-     * /bin/sh で走らせる (POSIX 2.9.1.1)。Kconfig は scripts の下の台本を
-     * 名前で呼ぶ */
-    char **sv;
-    sv = scriptargv(ac, av);
-    st = spawnf(sv[0], sv, curin, curout, curerr, buildenv(), fl);
-    free(sv);
+#else
+  /* 斜線を含まない名前は PATH から探す (12.8)。カーネルは名前をその
+   * ままファイルとして引くので，探した経路を渡す。argv[0] は名前のまま */
+  {
+    char *full;
+    st = -1;
+    full = pathfind(av[0], buildenv());
+    if (full != 0) {
+      st = spawnf(full, av, curin, curout, curerr, buildenv(), fl);
+      if (st < 0 && errno == ENOEXEC) {
+        /* ELF でないファイルは台本として読ませる。カーネルは #! を見ない
+         * ので，先頭が #! なら書かれた解釈系 (と引数 1 つ) で，そうで
+         * なければ /bin/sh で走らせる (POSIX 2.9.1.1)。Kconfig は scripts
+         * の下の台本を名前で呼ぶ */
+        char **sv;
+        sv = scriptargv(full, ac, av);
+        st = spawnf(sv[0], sv, curin, curout, curerr, buildenv(), fl);
+        free(sv);
+      }
+    }
   }
+#endif
   if (st < 0) {
     errs(av[0]);
     errs(": not found\n");
@@ -4926,7 +4959,7 @@ static int runrest(int ac, char **av, int i) {
 /* command [-p] [-v] 名前 [引数...]。-v は名前の引き方を 1 行で答え，
  * 見つからなければ 127 を返す (dash と同じ)。斜線を含む名前は実行
  * できるファイルなら名前のまま答える。斜線の無い名前は，関数・組込み・
- * 道具なら名前のまま，ホストでは PATH から引いた経路を答える。
+ * 道具なら名前のまま，ほかは PATH から引いた経路を答える。
  * -v が無ければ関数を引かずに走らせる */
 static int b_command(int ac, char **av) {
   int i;
@@ -4954,15 +4987,10 @@ static int b_command(int ac, char **av) {
       } else if (isknown(c)) {
         outs(c); outs("\n");
       } else {
-#ifdef SH_HOST
         char *p;
-        p = hostfind(c, buildenv());
+        p = pathfind(c, buildenv());
         if (p != 0) { outs(p); outs("\n"); }
         else st = 127;
-#else
-        if (access(c, X_OK) == 0) { outs(c); outs("\n"); }
-        else st = 127;
-#endif
       }
     }
     return st;
