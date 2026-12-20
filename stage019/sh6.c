@@ -53,6 +53,10 @@
  * でも PATH から探すようにした (PATH が無ければ /bin)。探した経路を
  * spawn に渡し，argv[0] は名前のままにする。
  *
+ * 第 5 段 (12.9) で Kbuild の台本が呼ぶ cut・sha1sum・date・find を道具に
+ * 足した (mkcompile_h・check-atomics.sh・gen_initramfs_list.sh・
+ * firmware_loader の Makefile)。
+ *
  * 以下は sh5 の註である。
  *
  * `sh4` との差は 1 つ —— **経路展開 (glob) を持つ**。
@@ -4936,7 +4940,8 @@ static char *knownnames[] = {
   "printf", "test", "[", "local", "exec", "command", "env",
   "cat", "head", "tail", "rm", "mkdir", "grep", "egrep", "diff", "cmp",
   "getconf", "cp", "mv", "ln", "uname", "tr", "expr", "basename",
-  "dirname", "wc", "sort", "touch", "chmod", "mktemp", 0
+  "dirname", "wc", "sort", "touch", "chmod", "mktemp", "cut", "sha1sum",
+  "date", "find", 0
 };
 
 static int isknown(char *c) {
@@ -5178,6 +5183,646 @@ static int t_mktemp(int ac, char **av) {
   return 1;
 }
 
+/* ---- Kbuild の台本が呼ぶ道具 (docs/stage019-linux.md 12.9) ----
+ *
+ * Linux 5.4 の Kbuild が台本から呼ぶ cut・sha1sum・date・find を置く。
+ * mkcompile_h の `cut -b -64`，check-atomics.sh の `sha1sum`，
+ * gen_initramfs_list.sh の `date -d"$KBUILD_BUILD_TIMESTAMP" +%s`，
+ * firmware_loader/builtin の Makefile の `find $(obj) -name '*.gen.S'` */
+
+/* cut の範囲の表。lo..hi (1 から数える。hi が 0 なら行の終わりまで) */
+#define MAXCUTR 64
+static int cutlo[MAXCUTR];
+static int cuthi[MAXCUTR];
+static int ncut;
+
+/* 範囲の並び "N,N-M,-M,N-" を読む。読めなければ -1 */
+static int cutlist(char *s) {
+  ncut = 0;
+  for (;;) {
+    int lo;
+    int hi;
+    lo = 1;
+    hi = 0;
+    if (ncut >= MAXCUTR) return -1;
+    if (*s >= '0' && *s <= '9') {
+      lo = 0;
+      while (*s >= '0' && *s <= '9') { lo = lo * 10 + (*s - '0'); s = s + 1; }
+      if (*s != '-') hi = lo;
+    } else if (*s != '-') return -1;
+    if (*s == '-') {
+      s = s + 1;
+      if (*s >= '0' && *s <= '9') {
+        hi = 0;
+        while (*s >= '0' && *s <= '9') { hi = hi * 10 + (*s - '0'); s = s + 1; }
+        if (hi == 0) return -1;
+      } else hi = 0;
+    }
+    if (lo == 0 || (hi != 0 && hi < lo)) return -1;
+    cutlo[ncut] = lo;
+    cuthi[ncut] = hi;
+    ncut = ncut + 1;
+    if (*s == 0) return 0;
+    if (*s != ',') return -1;
+    s = s + 1;
+  }
+}
+
+static int cutsel(int k) {
+  int r;
+  for (r = 0; r < ncut; r = r + 1)
+    if (k >= cutlo[r] && (cuthi[r] == 0 || k <= cuthi[r])) return 1;
+  return 0;
+}
+
+/* 1 行 (改行を除いた s[0..n)) を切り出して改行を付けて出す */
+static void cutline(char *s, int n, int fields, int delim, int only) {
+  int i;
+  if (!fields) {
+    for (i = 0; i < n; i = i + 1)
+      if (cutsel(i + 1)) outsn(s + i, 1);
+    outs("\n");
+    return;
+  }
+  /* -f: 区切りの無い行は -s なら捨て，無ければそのまま出す */
+  for (i = 0; i < n && s[i] != delim; i = i + 1) ;
+  if (i == n) {
+    if (!only) { outsn(s, n); outs("\n"); }
+    return;
+  }
+  {
+    int k;
+    int st;
+    int first;
+    k = 1;
+    st = 0;
+    first = 1;
+    for (i = 0; i <= n; i = i + 1) {
+      if (i == n || s[i] == delim) {
+        if (cutsel(k)) {
+          if (!first) { char d; d = (char)delim; outsn(&d, 1); }
+          outsn(s + st, i - st);
+          first = 0;
+        }
+        k = k + 1;
+        st = i + 1;
+      }
+    }
+    outs("\n");
+  }
+}
+
+/* cut -b 並び | -c 並び | -f 並び [-d 字] [-s] [ファイル...]。
+ * -c は字を 1 バイトとして -b と同じに扱う */
+static int t_cut(int ac, char **av) {
+  int i;
+  int fields;
+  int delim;
+  int only;
+  int have;
+  int st;
+  fields = 0;
+  delim = '\t';
+  only = 0;
+  have = 0;
+  st = 0;
+  i = 1;
+  while (i < ac && av[i][0] == '-' && av[i][1] != 0) {
+    char *o;
+    char *v;
+    if (strcmp(av[i], "--") == 0) { i = i + 1; break; }
+    o = av[i] + 1;
+    if (*o == 's' && o[1] == 0) { only = 1; i = i + 1; continue; }
+    if (*o != 'b' && *o != 'c' && *o != 'f' && *o != 'd') {
+      errs("cut: bad option\n");
+      return 1;
+    }
+    v = o + 1;
+    if (*v == 0) {
+      i = i + 1;
+      if (i >= ac) { errs("cut: option needs an argument\n"); return 1; }
+      v = av[i];
+    }
+    if (*o == 'd') {
+      if (v[0] == 0 || v[1] != 0) { errs("cut: the delimiter must be one character\n"); return 1; }
+      delim = (unsigned char)v[0];
+    } else {
+      if (cutlist(v) < 0) { errs("cut: bad list\n"); return 1; }
+      fields = (*o == 'f');
+      have = 1;
+    }
+    i = i + 1;
+  }
+  if (!have) { errs("cut: you must give -b, -c or -f\n"); return 1; }
+  {
+    int first;
+    first = i;
+    for (;;) {
+      char *b;
+      int n;
+      int p;
+      int q;
+      if (first >= ac || (i < ac && strcmp(av[i], "-") == 0)) b = readin(&n);
+      else b = readall(av[i], &n);
+      if (b == 0) { errs("cut: cannot open\n"); st = 1; }
+      else {
+        p = 0;
+        while (p < n) {
+          for (q = p; q < n && b[q] != '\n'; q = q + 1) ;
+          cutline(b + p, q - p, fields, delim, only);
+          p = q + 1;
+        }
+        free(b);
+      }
+      i = i + 1;
+      if (i >= ac) break;
+    }
+  }
+  return st;
+}
+
+/* SHA-1 (FIPS 180-4)。語は 32 ビットで，unsigned long の下位 32 ビットを使う。
+ * 語はいつも 32 ビットに収めておく。cc15as はビット演算の式をそのまま右へ
+ * ずらすと符号つきとして扱うので，右へずらすのは変数 (引数) だけにする */
+#define SHA_M 0xffffffffUL
+
+/* x (32 ビットに収めた語) を左へ k ビット回す */
+static unsigned long sharol(unsigned long x, int k) {
+  unsigned long lo;
+  lo = x >> (32 - k);
+  return ((x << k) | lo) & SHA_M;
+}
+
+static void sha1blk(unsigned long *h, unsigned char *p) {
+  unsigned long w[80];
+  unsigned long a;
+  unsigned long b;
+  unsigned long c;
+  unsigned long d;
+  unsigned long e;
+  unsigned long f;
+  unsigned long k;
+  unsigned long t;
+  int i;
+  for (i = 0; i < 16; i = i + 1)
+    w[i] = ((unsigned long)p[4 * i] << 24) | ((unsigned long)p[4 * i + 1] << 16)
+           | ((unsigned long)p[4 * i + 2] << 8) | (unsigned long)p[4 * i + 3];
+  for (i = 16; i < 80; i = i + 1)
+    w[i] = sharol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+  a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4];
+  for (i = 0; i < 80; i = i + 1) {
+    if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5a827999UL; }
+    else if (i < 40) { f = b ^ c ^ d; k = 0x6ed9eba1UL; }
+    else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8f1bbcdcUL; }
+    else { f = b ^ c ^ d; k = 0xca62c1d6UL; }
+    t = (sharol(a, 5) + (f & SHA_M) + e + k + w[i]) & SHA_M;
+    e = d;
+    d = c;
+    c = sharol(b, 30);
+    b = a;
+    a = t;
+  }
+  h[0] = (h[0] + a) & SHA_M;
+  h[1] = (h[1] + b) & SHA_M;
+  h[2] = (h[2] + c) & SHA_M;
+  h[3] = (h[3] + d) & SHA_M;
+  h[4] = (h[4] + e) & SHA_M;
+}
+
+/* s[0..n) の SHA-1 を 40 桁の 16 進で out に書く (out は 41 バイト) */
+static void sha1hex(unsigned char *s, int n, char *out) {
+  unsigned long h[5];
+  unsigned char blk[64];
+  int i;
+  int r;
+  unsigned long bits;
+  h[0] = 0x67452301UL; h[1] = 0xefcdab89UL; h[2] = 0x98badcfeUL;
+  h[3] = 0x10325476UL; h[4] = 0xc3d2e1f0UL;
+  for (i = 0; i + 64 <= n; i = i + 64) sha1blk(h, s + i);
+  r = n - i;
+  memset(blk, 0, sizeof blk);
+  memcpy(blk, s + i, (size_t)r);
+  blk[r] = 0x80;
+  if (r >= 56) {
+    sha1blk(h, blk);
+    memset(blk, 0, sizeof blk);
+  }
+  /* 長さはビットで 64 ビット。上位の 32 ビットは n の上位 3 ビット */
+  bits = ((unsigned long)n << 3) & SHA_M;
+  blk[56] = 0; blk[57] = 0; blk[58] = 0;
+  blk[59] = (unsigned char)(((unsigned long)n >> 29) & 7);
+  blk[60] = (unsigned char)(bits >> 24);
+  blk[61] = (unsigned char)(bits >> 16);
+  blk[62] = (unsigned char)(bits >> 8);
+  blk[63] = (unsigned char)bits;
+  sha1blk(h, blk);
+  for (i = 0; i < 20; i = i + 1) {
+    int v;
+    v = (int)((h[i / 4] >> (24 - 8 * (i % 4))) & 0xff);
+    out[2 * i] = "0123456789abcdef"[v >> 4];
+    out[2 * i + 1] = "0123456789abcdef"[v & 15];
+  }
+  out[40] = 0;
+}
+
+/* sha1sum [ファイル...]。- と無指定は標準入力。"<16 進>  <名前>" を出す */
+static int t_sha1sum(int ac, char **av) {
+  int i;
+  int st;
+  char hex[41];
+  st = 0;
+  i = 1;
+  if (i < ac && strcmp(av[i], "--") == 0) i = i + 1;
+  else if (i < ac && av[i][0] == '-' && av[i][1] != 0) {
+    errs("sha1sum: bad option\n");
+    return 1;
+  }
+  if (i >= ac) {
+    char *b;
+    int n;
+    b = readin(&n);
+    if (b == 0) { errs("sha1sum: cannot read\n"); return 1; }
+    sha1hex((unsigned char *)b, n, hex);
+    free(b);
+    outs(hex); outs("  -\n");
+    return 0;
+  }
+  for (; i < ac; i = i + 1) {
+    char *b;
+    int n;
+    if (strcmp(av[i], "-") == 0) b = readin(&n);
+    else b = readall(av[i], &n);
+    if (b == 0) { errs("sha1sum: cannot open\n"); st = 1; continue; }
+    sha1hex((unsigned char *)b, n, hex);
+    free(b);
+    outs(hex); outs("  "); outs(av[i]); outs("\n");
+  }
+  return st;
+}
+
+static int mdaytab[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+
+/* 1970-01-01 からの日数 (先発グレゴリオ暦) */
+static long daysfrom(long y, int m, int d) {
+  long days;
+  int k;
+  int *mdays;
+  mdays = mdaytab;
+  days = 0;
+  if (y >= 1970) {
+    long yy;
+    for (yy = 1970; yy < y; yy = yy + 1)
+      days = days + 365 + ((yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0);
+  } else {
+    long yy;
+    for (yy = y; yy < 1970; yy = yy + 1)
+      days = days - 365 - ((yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0);
+  }
+  for (k = 0; k < m - 1; k = k + 1) days = days + mdays[k];
+  if (m > 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) days = days + 1;
+  return days + d - 1;
+}
+
+static char *mnames[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+static char *wnames[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+
+static char *dnum(char *s, long *v) {
+  if (*s < '0' || *s > '9') return 0;
+  *v = 0;
+  while (*s >= '0' && *s <= '9') { *v = *v * 10 + (*s - '0'); s = s + 1; }
+  return s;
+}
+
+static char *dsp(char *s) {
+  while (*s == ' ' || *s == '\t') s = s + 1;
+  return s;
+}
+
+/* "hh:mm[:ss]" を読む */
+static char *dclock(char *s, long *hh, long *mi, long *ss) {
+  s = dnum(s, hh);
+  if (s == 0 || *s != ':') return 0;
+  s = dnum(s + 1, mi);
+  if (s == 0) return 0;
+  *ss = 0;
+  if (*s == ':') { s = dnum(s + 1, ss); if (s == 0) return 0; }
+  return s;
+}
+
+/* date -d の文字列を UTC の秒にする。受ける形は 3 つ:
+ *   @秒
+ *   [曜日] 月名 日 hh:mm[:ss] [UTC|GMT] 年   (date の既定の出力の形)
+ *   年-月-日 [hh:mm[:ss]] [UTC|GMT|Z]
+ * 時刻の帯は UTC だけを受ける。読めなければ -1 を返す */
+static int dparse(char *s, long *t) {
+  long y;
+  long mo;
+  long d;
+  long hh;
+  long mi;
+  long ss;
+  int k;
+  s = dsp(s);
+  if (*s == '@') {
+    int neg;
+    neg = 0;
+    s = s + 1;
+    if (*s == '-') { neg = 1; s = s + 1; }
+    s = dnum(s, t);
+    if (s == 0 || *dsp(s) != 0) return -1;
+    if (neg) *t = -*t;
+    return 0;
+  }
+  hh = 0; mi = 0; ss = 0;
+  if (*s >= '0' && *s <= '9') {
+    s = dnum(s, &y);
+    if (s == 0 || *s != '-') return -1;
+    s = dnum(s + 1, &mo);
+    if (s == 0 || *s != '-') return -1;
+    s = dnum(s + 1, &d);
+    if (s == 0) return -1;
+    if (*s == 'T') s = s + 1;
+    s = dsp(s);
+    if (*s >= '0' && *s <= '9') {
+      s = dclock(s, &hh, &mi, &ss);
+      if (s == 0) return -1;
+    }
+  } else {
+    for (k = 0; k < 7; k = k + 1)
+      if (strncmp(s, wnames[k], 3) == 0) { s = dsp(s + 3); break; }
+    if (*s == ',') s = dsp(s + 1);
+    for (k = 0; k < 12; k = k + 1)
+      if (strncmp(s, mnames[k], 3) == 0) break;
+    if (k == 12) return -1;
+    mo = k + 1;
+    s = dnum(dsp(s + 3), &d);
+    if (s == 0) return -1;
+    s = dclock(dsp(s), &hh, &mi, &ss);
+    if (s == 0) return -1;
+    s = dsp(s);
+    if (strncmp(s, "UTC", 3) == 0 || strncmp(s, "GMT", 3) == 0) s = dsp(s + 3);
+    s = dnum(s, &y);
+    if (s == 0) return -1;
+  }
+  s = dsp(s);
+  if (strncmp(s, "UTC", 3) == 0 || strncmp(s, "GMT", 3) == 0) s = s + 3;
+  else if (*s == 'Z') s = s + 1;
+  if (*dsp(s) != 0) return -1;
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mi > 59 || ss > 60)
+    return -1;
+  *t = daysfrom(y, (int)mo, (int)d) * 86400L + hh * 3600L + mi * 60L + ss;
+  return 0;
+}
+
+static void outnum(long v, int w) {
+  char b[24];
+  int n;
+  int neg;
+  unsigned long u;
+  n = 0;
+  neg = v < 0;
+  u = neg ? (unsigned long)(-v) : (unsigned long)v;
+  do { b[n] = (char)('0' + (int)(u % 10)); n = n + 1; u = u / 10; } while (u != 0);
+  while (n < w) { b[n] = '0'; n = n + 1; }
+  if (neg) outs("-");
+  while (n > 0) { n = n - 1; outsn(b + n, 1); }
+}
+
+/* date -d 文字列 [+書式]。書式の既定は date の既定の出力の形。
+ * 書式は %s %Y %m %d %H %M %S %a %b %e %y %j %u %w %F %T %% を受ける。
+ * 時刻の帯は UTC。今の時刻を読む手段を持たないので -d は欠かせない */
+static int t_date(int ac, char **av) {
+  int i;
+  char *ds;
+  char *fmt;
+  long t;
+  long days;
+  long secs;
+  long y;
+  int mo;
+  int d;
+  int wd;
+  long yday;
+  ds = 0;
+  fmt = "%a %b %e %H:%M:%S UTC %Y";
+  for (i = 1; i < ac; i = i + 1) {
+    if (strncmp(av[i], "-d", 2) == 0 && strcmp(av[i], "-d") != 0) ds = av[i] + 2;
+    else if (strcmp(av[i], "-d") == 0 || strcmp(av[i], "--date") == 0) {
+      i = i + 1;
+      if (i >= ac) { errs("date: -d needs an argument\n"); return 1; }
+      ds = av[i];
+    } else if (strncmp(av[i], "--date=", 7) == 0) ds = av[i] + 7;
+    else if (strcmp(av[i], "-u") == 0) ;
+    else if (av[i][0] == '+') fmt = av[i] + 1;
+    else { errs("date: bad argument\n"); return 1; }
+  }
+  if (ds == 0) { errs("date: give the time with -d\n"); return 1; }
+  if (dparse(ds, &t) < 0) {
+    errs("date: invalid date '"); errs(ds); errs("'\n");
+    return 1;
+  }
+  days = t / 86400L;
+  secs = t % 86400L;
+  if (secs < 0) { secs = secs + 86400L; days = days - 1; }
+  wd = (int)((days % 7 + 11) % 7);
+  y = 1970;
+  for (;;) {
+    long len;
+    len = 365 + ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0);
+    if (days < 0) { y = y - 1; days = days + 365 + ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0); continue; }
+    if (days < len) break;
+    days = days - len;
+    y = y + 1;
+  }
+  yday = days;
+  for (mo = 1; mo < 12; mo = mo + 1)
+    if (daysfrom(y, mo + 1, 1) - daysfrom(y, 1, 1) > yday) break;
+  d = (int)(yday - (daysfrom(y, mo, 1) - daysfrom(y, 1, 1))) + 1;
+  for (; *fmt; fmt = fmt + 1) {
+    if (*fmt != '%' || fmt[1] == 0) { outsn(fmt, 1); continue; }
+    fmt = fmt + 1;
+    switch (*fmt) {
+    case 's': outnum(t, 1); break;
+    case 'Y': outnum(y, 4); break;
+    case 'y': outnum(y % 100, 2); break;
+    case 'm': outnum(mo, 2); break;
+    case 'd': outnum(d, 2); break;
+    case 'e': if (d < 10) outs(" "); outnum(d, 1); break;
+    case 'H': outnum(secs / 3600, 2); break;
+    case 'M': outnum(secs / 60 % 60, 2); break;
+    case 'S': outnum(secs % 60, 2); break;
+    case 'j': outnum(yday + 1, 3); break;
+    case 'u': outnum(wd == 0 ? 7 : wd, 1); break;
+    case 'w': outnum(wd, 1); break;
+    case 'a': outs(wnames[wd]); break;
+    case 'b': outs(mnames[mo - 1]); break;
+    case 'F':
+      outnum(y, 4); outs("-"); outnum(mo, 2); outs("-"); outnum(d, 2);
+      break;
+    case 'T':
+      outnum(secs / 3600, 2); outs(":"); outnum(secs / 60 % 60, 2);
+      outs(":"); outnum(secs % 60, 2);
+      break;
+    case '%': outs("%"); break;
+    default: outs("%"); outsn(fmt, 1); break;
+    }
+  }
+  outs("\n");
+  return 0;
+}
+
+/* find の式。主の並び (-name・-type・-print) を左から AND で結ぶ。
+ * -print が 1 つも無ければ，式が真になった名前を出す */
+struct fprim {
+  int kind;   /* 'n' -name，'t' -type，'p' -print */
+  char *arg;
+};
+static struct fprim *fprims;
+static int nfprim;
+static int fhasprint;
+static int fmaxd;
+static int fmind;
+static int fstat1;
+
+static int fbase(char *path, char *out, int max) {
+  int n;
+  int e;
+  n = (int)strlen(path);
+  while (n > 1 && path[n - 1] == '/') n = n - 1;
+  e = n;
+  while (n > 0 && path[n - 1] != '/') n = n - 1;
+  if (e - n + 1 > max) return -1;
+  memcpy(out, path + n, (size_t)(e - n));
+  out[e - n] = 0;
+  if (e - n == 0 && e > 0) { out[0] = '/'; out[1] = 0; }
+  return 0;
+}
+
+static void fvisit(char *path, int depth) {
+  struct stat sb;
+  int isdir;
+  int k;
+  int ok;
+  char base[256];
+  if (lstat(path, &sb) < 0) {
+    errs("find: "); errs(path); errs(": no such file or directory\n");
+    fstat1 = 1;
+    return;
+  }
+  isdir = S_ISDIR(sb.st_mode);
+  ok = depth >= fmind;
+  if (fbase(path, base, (int)sizeof base) < 0) base[0] = 0;
+  for (k = 0; ok && k < nfprim; k = k + 1) {
+    if (fprims[k].kind == 'n') ok = gmatch(fprims[k].arg, base);
+    else if (fprims[k].kind == 't') {
+      int c;
+      c = fprims[k].arg[0];
+      if (c == 'd') ok = isdir;
+      else if (c == 'f') ok = S_ISREG(sb.st_mode);
+      else if (c == 'l') ok = S_ISLNK(sb.st_mode);
+      else ok = 0;
+    } else if (fprims[k].kind == 'p') { outs(path); outs("\n"); }
+  }
+  if (ok && !fhasprint) { outs(path); outs("\n"); }
+  if (isdir && (fmaxd < 0 || depth < fmaxd)) {
+    DIR *dp;
+    struct dirent *e;
+    char **nm;
+    int nn;
+    int cn;
+    int i;
+    int pl;
+    dp = opendir(path);
+    if (dp == 0) return;
+    nm = 0;
+    nn = 0;
+    cn = 0;
+    while ((e = readdir(dp)) != 0) {
+      if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+      nm = (char **)grow(nm, &cn, nn + 1, (int)sizeof *nm);
+      nm[nn] = (char *)malloc(strlen(e->d_name) + 1);
+      if (nm[nn] == 0) break;
+      strcpy(nm[nn], e->d_name);
+      nn = nn + 1;
+    }
+    closedir(dp);
+    pl = (int)strlen(path);
+    for (i = 0; i < nn; i = i + 1) {
+      char *sub;
+      sub = (char *)malloc((size_t)(pl + strlen(nm[i]) + 2));
+      if (sub != 0) {
+        strcpy(sub, path);
+        if (pl > 0 && path[pl - 1] == '/') strcpy(sub + pl, nm[i]);
+        else { sub[pl] = '/'; strcpy(sub + pl + 1, nm[i]); }
+        fvisit(sub, depth + 1);
+        free(sub);
+      }
+      free(nm[i]);
+    }
+    free(nm);
+  }
+}
+
+/* find [経路...] [-maxdepth N] [-mindepth N] [-name 型] [-type d|f|l] [-print]。
+ * 経路が無ければ "."。ディレクトリの中は readdir の順に辿る */
+static int t_find(int ac, char **av) {
+  int i;
+  int np;
+  int cp;
+  int k;
+  i = 1;
+  while (i < ac && (av[i][0] != '-' || av[i][1] == 0) && av[i][0] != '!' && av[i][0] != '(')
+    i = i + 1;
+  np = i - 1;
+  fprims = 0;
+  nfprim = 0;
+  cp = 0;
+  fhasprint = 0;
+  fmaxd = -1;
+  fmind = 0;
+  fstat1 = 0;
+  for (; i < ac; i = i + 1) {
+    char *a;
+    a = av[i];
+    if (strcmp(a, "-print") == 0) {
+      fprims = (struct fprim *)grow(fprims, &cp, nfprim + 1, (int)sizeof *fprims);
+      fprims[nfprim].kind = 'p';
+      fprims[nfprim].arg = 0;
+      nfprim = nfprim + 1;
+      fhasprint = 1;
+      continue;
+    }
+    if (strcmp(a, "-name") == 0 || strcmp(a, "-type") == 0
+        || strcmp(a, "-maxdepth") == 0 || strcmp(a, "-mindepth") == 0) {
+      if (i + 1 >= ac) { errs("find: missing argument to "); errs(a); errs("\n"); return 1; }
+      if (a[1] == 'm') {
+        if (av[i + 1][0] < '0' || av[i + 1][0] > '9') { errs("find: bad depth\n"); return 1; }
+        if (a[2] == 'a') fmaxd = atoi(av[i + 1]);
+        else fmind = atoi(av[i + 1]);
+      } else {
+        if (a[1] == 't' && (strlen(av[i + 1]) != 1 || strchr("dfl", av[i + 1][0]) == 0)) {
+          errs("find: bad -type\n");
+          return 1;
+        }
+        fprims = (struct fprim *)grow(fprims, &cp, nfprim + 1, (int)sizeof *fprims);
+        fprims[nfprim].kind = a[1] == 'n' ? 'n' : 't';
+        fprims[nfprim].arg = av[i + 1];
+        nfprim = nfprim + 1;
+      }
+      i = i + 1;
+      continue;
+    }
+    errs("find: unknown predicate "); errs(a); errs("\n");
+    free(fprims);
+    return 1;
+  }
+  if (np == 0) fvisit(".", 0);
+  for (k = 1; k <= np; k = k + 1) fvisit(av[k], 0);
+  free(fprims);
+  return fstat1;
+}
+
 /* 道具を引く。組込みの表と同じ形で返す */
 static int tool(int ac, char **av, int *st) {
   char *c;
@@ -5207,5 +5852,9 @@ static int tool(int ac, char **av, int *st) {
   if (strcmp(c, "env") == 0) { *st = t_env(ac, av); return 1; }
   if (strcmp(c, "tail") == 0) { *st = t_tail(ac, av); return 1; }
   if (strcmp(c, "mktemp") == 0) { *st = t_mktemp(ac, av); return 1; }
+  if (strcmp(c, "cut") == 0) { *st = t_cut(ac, av); return 1; }
+  if (strcmp(c, "sha1sum") == 0) { *st = t_sha1sum(ac, av); return 1; }
+  if (strcmp(c, "date") == 0) { *st = t_date(ac, av); return 1; }
+  if (strcmp(c, "find") == 0) { *st = t_find(ac, av); return 1; }
   return 0;
 }
