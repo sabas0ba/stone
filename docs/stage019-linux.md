@@ -821,3 +821,28 @@ sed4 は sed3 (stage017) を全文複製した sed の新しい世代である (
 | check-atomics.sh | 木の 3 つの生成された見出しの末尾の和を，ホスト版の sh6 の sha1sum で確かめる | 警告なし (和が一致) |
 | Kbuild | mk21・sh6・bc1 と，mk21・sh6・bc1・sed4 のホスト版で回す。sh6 の道具が上の 3 つの台本の呼出しを受ける | GNU make で回したものと 1,260 個が一致。木全体 (1,531 個) も 12.8 と同じく一致 |
 | 既存の検査 | `tests/stage019/test.sh` 全体 | 130 件すべて成功 |
+
+### 12.10 補助プログラムを stone で組む (段 3)
+
+木の中の Kbuild を stone の上で設定から回し，上流の補助プログラム (fixdep・mk_elfconfig・modpost・gen_crc32table・gen_init_cpio) を上流の Makefile どおりに HOSTCC で組んで使う。`tools/kb19.sh` が基準の組立，stone の root の用意，実行，比較を受け持つ。
+
+| 項目 | 決定 |
+|---|---|
+| 目標 | `lib/crc32.o` と `usr/initramfs_data.o`。前段 (prepare) と scripts を経て 5 つの補助プログラムを組み，その出力 (`lib/crc32table.h`・`scripts/mod/elfconfig.h`・initramfs の cpio・fixdep が書く依存の記録) を使う所まで進む。`make usr/` だけでは gen_init_cpio を組まない |
+| 基準 | `kb19.sh ref <木>`: ホストの GNU make・gcc (HOSTCC)・上流の conf と，ホスト版の ncc (`KB18_NCC`) で，木の中に allnoconfig (`KCONFIG_ALLCONFIG=stage019/rv32-stone.config`，`CONFIG_DTC=`) から組む |
+| stone の root | `kb19.sh root <root> <木>`: `kconf19.sh` の root (sh6・hcc・ncc の道具・kconf1) に，mk21 を `/bin/make`，bc1 を `/bin/bc`，sed4 を `/bin/sed`，hcc を `/bin/gcc` に置く (HOSTCC は gcc のまま)。木は基準と同じ絶対経路に置き，CROSS_COMPILE の gcc と ar は `/lib/ncc` の ncc と nar1 を起動する台本にする。処理系の資料 (`stage019/predef-rv32-gcc46.h`・`stage019/include`) も基準と同じ経路に置く |
+| 写す木のファイル | `stage019/kb19-helpers.files` の 2,140 個。基準の組立が開いたファイルと，読んだディレクトリの直下の通常ファイルである。一覧はホストの strace (`-ff`) で基準の組立を追って取った |
+| stone の上の手順 | kconf1 を組み，`kconf1.sh run <木> allnoconfig` と `syncconfig` (`srctree=.`) の後，`env -i PATH=/bin HOME=/` と `KBUILD_BUILD_TIMESTAMP`・`KBUILD_BUILD_USER`・`KBUILD_BUILD_HOST` を固定して `make -k ARCH=riscv CROSS_COMPILE=<木>/kb18/bin/riscv32-stone- CONFIG_DTC= V=1 <目標>` |
+| 比べ方 | `kb19.sh cmp <木> <取り出した木>`: 生成物 (上流の木に無いファイル。`kb18/` を除く) の名前の一覧と中身を比べる。補助プログラムの実行形式・その `.o`・`.cmd` は比べない (ホストは gcc，stone は hcc で組む)。`scripts/mod/elfconfig.h` は `HOST_ELFCLASS` の行を除いて比べる (ホストは 64 ビット，stone は 32 ビットの ELF)。`scripts/kconfig/` の下は kconf1 が置き換えるので名前の一覧から除く |
+| mk21 の `$(MAKE)` | `argv[0]` に `/` が無ければ `argv[0]` のまま，あれば実行形式の絶対経路にする (GNU make と同じ)。外部の命令と `$(SHELL)` は PATH から探す (既定は host が `/usr/bin:/bin`，stone が `/bin`) |
+| sh6 の `exec` | `VAR=値 exec 命令` の代入はシェルに残り，命令の環境へも輸出する。命令の無い `exec` では輸出しない (dash と同じ) |
+| kernel32 の入れ子 | spawn の入れ子を 16 段までにする。深さごとの表 (`pidof`・`sbase`・時間) と記述の表 (`NOD` = 3 × 16) も合わせる。Kbuild の checksyscalls.sh は sh2・sh・make・sh・make・sh・台本・gcc の台本・ncc・npp1 と 9 段を超えて入れ子にする |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| 補助プログラム | `kb19.sh run` で stone の上 (kernel32) に組み，`kb19.sh cmp` で基準と比べる | kconf1・allnoconfig・syncconfig・make がどれも状態 0。生成物 263 個が一致し，名前の一覧も一致する (一時ファイルが残らない)。比べないものは補助プログラムとその記録の 16 個。QEMU の上で約 9 分 |
+| mk21 | tests/stage019/mk/name.mk を stone の上で `/bin/sh -c 'make ...'` として走らせ，GNU make の出力と比べる | 一致 |
+| sh6 | tests/stage019/sh/recipe.sh に `exec` の前の代入の 2 例を足し，dash の出力と比べる | ホスト版・stone の上 (kernel32) とも一致 |
+| 既存の検査 | `tests/stage019/test.sh` 全体 (kernel32・sh6・mk21 を変えたため) | 134 件すべて成功 |
