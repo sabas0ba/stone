@@ -38,6 +38,11 @@
  *                 スタブは 3 引数までしか渡さないので，spawn と同じく独自の
  *                 番号にした
  *
+ * spawn の入れ子は 16 段まで (MAXDEP。第 19 世代の S5 で 8 から広げた。
+ * docs/stage019-linux.md 12.10)。Kbuild は make → sh → make → sh → 台本
+ * → コンパイラの包み → ncc → npp1 と 9 段を超えて入れ子にする。深さごと
+ * の表 (pidof・sbase・時間) と記述の表 (NOD = 3 * MAXDEP) も合わせて広げた。
+ *
  * 以下は kernel31 の説明である。
  *
  * ---- kernel31 ----
@@ -561,7 +566,7 @@ int urun(void);
 #define AT_REMOVEDIR 0x200
 
 #define NFD 16
-#define MAXDEP 8
+#define MAXDEP 16
 
 int tblo;                       /* 表の先頭 (sfs 内オフセット) */
 int tbln;                       /* 表の件数 */
@@ -576,34 +581,34 @@ unsigned ubrk;                  /* ユーザの break */
  * odent は sfs の項目番号，odpos は読み書き位置。spawn がつなぎ替えた
  * fd のために積み，子が終わると下ろす。1 段で積むのは 3 つまでなので，
  * 3 * MAXDEP 個で足りる (深さ 0 の fd は端末で，記述を使わない) */
-#define NOD 24
-int odent[24];
-int odpos[24];
-int odapp[24];                  /* 1 なら書くたびに終わりへ足す (追記) */
+#define NOD 48
+int odent[48];
+int odpos[48];
+int odapp[48];                  /* 1 なら書くたびに終わりへ足す (追記) */
 int odtop;                      /* 使っている記述の数 */
 /* fd 0〜2 が指す記述の番号 (-1 = UART) */
 int sfd[3];
 /* プロセスの番号 (kernel32)。pidof[d] は深さ d のプロセスの番号，
  * pidlast は最後に付けた番号 */
-int pidof[9];                   /* MAXDEP + 1 段 */
+int pidof[17];                   /* MAXDEP + 1 段 */
 int pidlast;
 
 /* spawn の入れ子。sbase[d] は深さ d の親の退避レコードの先頭 */
 int depth;
 unsigned savecur;
-unsigned sbase[8];              /* MAXDEP 段 */
+unsigned sbase[16];              /* MAXDEP 段 */
 
-/* 深さごとの時間 (ナノ秒。下位語 / 上位語)。深さは 0〜MAXDEP の 9 段。
+/* 深さごとの時間 (ナノ秒。下位語 / 上位語)。深さは 0〜MAXDEP の 17 段。
  * 退避レコードに入れないのは，**子が走っている間も親の欄は動かない**
  * から (親の欄に足すのは子が終わったときだけ) */
-unsigned tul[9];                /* utime */
-unsigned tuh[9];
-unsigned tsl[9];                /* stime */
-unsigned tsh[9];
-unsigned tcul[9];               /* cutime */
-unsigned tcuh[9];
-unsigned tcsl[9];               /* cstime */
-unsigned tcsh[9];
+unsigned tul[17];                /* utime */
+unsigned tuh[17];
+unsigned tsl[17];                /* stime */
+unsigned tsh[17];
+unsigned tcul[17];               /* cutime */
+unsigned tcuh[17];
+unsigned tcsl[17];               /* cstime */
+unsigned tcsh[17];
 unsigned tlastl;                /* 最後にトラップを出た時刻 */
 unsigned tlasth;
 unsigned tbootl;                /* 起動した時刻 (times の戻り値の起点) */
