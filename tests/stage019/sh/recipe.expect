@@ -106,6 +106,9 @@ one
 two
 o
 e
+[1]
+[]
+[2]
 -- subshell
 in inner
 out outer

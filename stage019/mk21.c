@@ -2889,21 +2889,19 @@ static void free_env(char **env)
 
 /* ---- 命令を走らせる ---- */
 
-static char *self_path(const char *argv0);
+static char *path_search(const char *name);
 
 static char *shell_path(void)
 {
     struct var *v = vs_get(&globals, "SHELL");
     char *s = v ? expand(v->value) : xstrdup("/bin/sh"), *t = trim(s, strlen(s));
     free(s);
-#ifdef MK_HOST
     /* / を含まない名前は PATH から探す */
     if (!strchr(t, '/')) {
-        char *p = self_path(t);
+        char *p = path_search(t);
         free(t);
         t = p;
     }
-#endif
     return t;
 }
 
@@ -3875,34 +3873,54 @@ static void parse_makeflags(const char *s, int with_vars)
 
 /* ---- 始まり ---- */
 
+/* / を含まない名前を PATH から探す。PATH が無ければホストは /usr/bin:/bin，
+ * stone は /bin を探す (sh6 と同じ。docs/stage019-linux.md 12.8)。見つからな
+ * ければ名前のまま返す */
+static char *path_search(const char *name)
+{
+    const char *path = getenv("PATH");
+    const char *p;
+#ifdef MK_HOST
+    if (!path)
+        path = "/usr/bin:/bin";
+#else
+    if (!path)
+        path = "/bin";
+#endif
+    p = path;
+    while (*p) {
+        const char *e = strchr(p, ':');
+        size_t n = e ? (size_t)(e - p) : strlen(p);
+        struct sb b;
+#ifndef MK_HOST
+        struct stat st;
+#endif
+        memset(&b, 0, sizeof b);
+        sb_addn(&b, p, n);
+        sb_addc(&b, '/');
+        sb_adds(&b, name);
+#ifdef MK_HOST
+        if (access(sb_str(&b), X_OK) == 0)
+            return sb_take(&b);
+#else
+        if (stat(sb_str(&b), &st) == 0 && !S_ISDIR(st.st_mode))
+            return sb_take(&b);
+#endif
+        free(b.s);
+        p += n;
+        if (*p == ':')
+            p++;
+    }
+    return xstrdup(name);
+}
+
+/* 自分を起動し直すときの経路。/ を含む名前は起動した時の場所で絶対の経路に
+ * し，含まない名前は PATH から探す */
 static char *self_path(const char *argv0)
 {
-#ifdef MK_HOST
     if (strchr(argv0, '/'))
         return argv0[0] == '/' ? xstrdup(argv0) : abs_path(argv0);
-    {
-        const char *path = getenv("PATH");
-        const char *p = path ? path : "";
-        while (*p) {
-            const char *e = strchr(p, ':');
-            size_t n = e ? (size_t)(e - p) : strlen(p);
-            struct sb b;
-            memset(&b, 0, sizeof b);
-            sb_addn(&b, p, n);
-            sb_addc(&b, '/');
-            sb_adds(&b, argv0);
-            if (access(sb_str(&b), X_OK) == 0)
-                return sb_take(&b);
-            free(b.s);
-            p += n;
-            if (*p == ':')
-                p++;
-        }
-    }
-    return xstrdup(argv0);
-#else
-    return argv0[0] == '/' ? xstrdup(argv0) : abs_path(argv0);
-#endif
+    return path_search(argv0);
 }
 
 static void dir_message(const char *what)
@@ -3998,7 +4016,7 @@ int main(int argc, char **argv)
 {
     struct words mkfiles, goals;
     int i, rc = 0, restarts = 0;
-    char *self;
+    char *self, *make_name;
     const char *v;
 
     setvbuf(stdout, 0, _IOFBF, 0);
@@ -4029,8 +4047,10 @@ int main(int argc, char **argv)
             free(name);
         }
     }
-    /* $(MAKE) は起動した時の場所で解く (-C で移る前) */
+    /* $(MAKE) は起動した時の名前。/ を含めば起動した時の場所で解く (-C で
+     * 移る前)。含まなければ名前のまま (GNU make と同じ。子は sh が PATH から探す) */
     self = self_path(argv[0]);
+    make_name = strchr(argv[0], '/') ? xstrdup(self) : xstrdup(argv[0]);
     v = getenv("MAKEFLAGS");
     if (v)
         parse_makeflags(v, 1);
@@ -4107,7 +4127,7 @@ int main(int argc, char **argv)
         words_add(&goals, a, strlen(a));
     }
 
-    set_simple("MAKE", self, OR_DEFAULT);
+    set_simple("MAKE", make_name, OR_DEFAULT);
     set_simple("MAKE_VERSION", MK_VERSION, OR_DEFAULT);
     {
         char *cd = cur_dir(), lv[32];

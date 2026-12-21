@@ -114,6 +114,8 @@ cat exout
 $SH -c 'exec 2> exerr; echo e >&2; echo o'
 cat exerr
 rm -f exout exerr
+$SH -c 'XV=1 exec $SH -c "echo \"[\$XV]\""'
+$SH -c 'XV=2 exec 3>/dev/null; $SH -c "echo \"[\$XV]\""; echo "[$XV]"'
 
 echo "-- subshell"
 v=outer
