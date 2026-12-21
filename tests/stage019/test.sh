@@ -52,6 +52,13 @@
 #      (head・cat・expr・rm -r・ln・read・sort -n・set -x) が dash と同じであり，
 #      stone の上ではディレクトリへ向けた ln -s が誤りになること (同 11.9 節)
 #
+# S5 (stone の上の Kbuild。同 12 章) で見るのは
+#
+#  18. libc29 の getopt・strndup・strsep・perror・S_IF*・stdbool.h・elf.h・
+#      netinet/in.h・rename・popen・pclose・mmap が，cc15at で訳した検査の
+#      プログラムを kernel32 の上で走らせて，ホストの glibc と同じ結果を出す
+#      こと。rename は kernel32 の rename (507) による
+#
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
 # (3・4) は行の中の空白の量だけ詰める。
@@ -365,5 +372,49 @@ report $? "kernel30: 101 語の引数で起動した ncc が答える"
 OS18_KERNEL=kernel29.bin sh tools/os18.sh run "$argroot" "$out/args/k29"
 ! grep -q '^4.6.4' "$out/args/k29.console" && ! grep -q '^rc args 0$' "$out/args/k29.console"
 report $? "kernel29: 同じ起動は通らない (上限 64 語。比べる基準)"
+
+
+section "libc29: Linux の補助プログラムが使う関数と見出し (docs/stage019-linux.md 12 章)"
+
+# 検査のプログラムを cc15at で訳して libc29 とリンクし，kernel32 の上で
+# 走らせる。期待 (*.want) はホストの glibc で組んで走らせた標準出力である
+# (l29x は POSIXLY_CORRECT を付けた getopt の振舞い)。l29y の popen は
+# /bin/sh に置いた sh6 を起動する
+l29=$out/l29
+rm -rf "$l29"
+mkdir -p "$l29/root/bin"
+cp tmp/build/sh6 "$l29/root/bin/sh"
+: > "$l29/root/go.sh"
+for t in l29x l29e l29y; do
+    sh tools/bundle.sh stage019/libc29/include/*.h \
+            "sys/time.h=stage019/libc29/include/sys/time.h" \
+            "sys/times.h=stage019/libc29/include/sys/times.h" \
+            "sys/stat.h=stage019/libc29/include/sys/stat.h" \
+            "sys/types.h=stage019/libc29/include/sys/types.h" \
+            "sys/mman.h=stage019/libc29/include/sys/mman.h" \
+            "netinet/in.h=stage019/libc29/include/netinet/in.h" \
+            "tests/stage019/user/$t.c" \
+        | sh tools/env.sh qemu tmp/build/pp16.bin > "$l29/$t.i" \
+        && sh tools/env.sh qemu tmp/build/cc15at.bin < "$l29/$t.i" > "$l29/$t.o" \
+        && sh tools/ld18.sh -o "$l29/root/$t" -L tmp/build/l29_*.o tmp/build/rt64.o \
+            tmp/build/rtfp.o -N "$l29/$t.o" > "$l29/$t.ld.log" 2>&1
+    report $? "libc29: $t.c を cc15at で訳し libc29 とリンクできる"
+    printf '%s > %s.out\n' "$t" "$t" >> "$l29/root/go.sh"
+done
+OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$l29/root" "$l29/res"
+for t in l29x l29e l29y; do
+    case "$t" in
+    l29x) what="getopt・strndup・strsep・S_IF*・stdbool.h" ;;
+    l29e) what="elf.h の値・型の大きさ・欄の位置と netinet/in.h のバイト順" ;;
+    l29y) what="rename (kernel32 の 507)・popen と pclose・MAP_PRIVATE の mmap" ;;
+    esac
+    cmp -s "tests/stage019/user/$t.want" "$l29/res/$t.out"
+    report $? "libc29: $what がホストの glibc と同じ結果を出す (kernel32)"
+done
+grep -q '^perror: error 2' "$l29/res.console"
+report $? "libc29: perror が標準エラーに接頭辞と errno の文を書く"
+# l29y は作ったものを片づけ，popen の一時ファイルも残さない
+[ "$(cd "$l29/res" && ls -A | tr '\n' ' ')" = "bin boot dev go.sh l29e l29e.out l29x l29x.out l29y l29y.out sh2 " ]
+report $? "libc29: popen の一時ファイルと検査の作業ファイルが残らない"
 
 summary

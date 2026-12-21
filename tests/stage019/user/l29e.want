@@ -1,0 +1,156 @@
+EI_CLASS 4
+EI_DATA 5
+EI_MAG0 0
+EI_MAG1 1
+EI_MAG2 2
+EI_MAG3 3
+EI_NIDENT 16
+ELFCLASS32 1
+ELFCLASS64 2
+ELFDATA2LSB 1
+ELFDATA2MSB 2
+ELFMAG0 127
+ELFMAG1 69
+ELFMAG2 76
+ELFMAG3 70
+EM_386 3
+EM_ARM 40
+EM_MIPS 8
+EM_PPC 20
+EM_PPC64 21
+EM_SPARC 2
+EM_SPARCV9 43
+ET_EXEC 2
+ET_REL 1
+R_386_32 1
+R_386_PC32 2
+R_ARM_ABS32 2
+R_ARM_CALL 28
+R_ARM_JUMP24 29
+R_ARM_PC24 1
+R_ARM_THM_JUMP19 51
+R_ARM_THM_JUMP24 30
+R_MIPS_26 4
+R_MIPS_32 2
+R_MIPS_HI16 5
+R_MIPS_LO16 6
+SHF_ALLOC 2
+SHF_EXECINSTR 4
+SHN_ABS 65521
+SHN_COMMON 65522
+SHN_HIRESERVE 65535
+SHN_LORESERVE 65280
+SHN_UNDEF 0
+SHN_XINDEX 65535
+SHT_NOBITS 8
+SHT_PROGBITS 1
+SHT_REL 9
+SHT_RELA 4
+SHT_SYMTAB 2
+SHT_SYMTAB_SHNDX 18
+STB_GLOBAL 1
+STB_WEAK 2
+STT_FUNC 2
+STT_OBJECT 1
+STT_SECTION 3
+STT_SPARC_REGISTER 13
+ELFMAG ELF
+sizeof Elf32_Addr 4
+sizeof Elf32_Ehdr 52
+sizeof Elf32_Half 2
+sizeof Elf32_Off 4
+sizeof Elf32_Rel 8
+sizeof Elf32_Rela 12
+sizeof Elf32_Section 2
+sizeof Elf32_Shdr 40
+sizeof Elf32_Sword 4
+sizeof Elf32_Sym 16
+sizeof Elf32_Word 4
+sizeof Elf64_Addr 8
+sizeof Elf64_Ehdr 64
+sizeof Elf64_Half 2
+sizeof Elf64_Off 8
+sizeof Elf64_Rel 16
+sizeof Elf64_Rela 24
+sizeof Elf64_Section 2
+sizeof Elf64_Shdr 64
+sizeof Elf64_Sword 4
+sizeof Elf64_Sxword 8
+sizeof Elf64_Sym 24
+sizeof Elf64_Word 4
+sizeof Elf64_Xword 8
+off Elf32_Ehdr.e_ident 0
+off Elf32_Ehdr.e_type 16
+off Elf32_Ehdr.e_machine 18
+off Elf32_Ehdr.e_version 20
+off Elf32_Ehdr.e_entry 24
+off Elf32_Ehdr.e_phoff 28
+off Elf32_Ehdr.e_shoff 32
+off Elf32_Ehdr.e_flags 36
+off Elf32_Ehdr.e_ehsize 40
+off Elf32_Ehdr.e_phentsize 42
+off Elf32_Ehdr.e_phnum 44
+off Elf32_Ehdr.e_shentsize 46
+off Elf32_Ehdr.e_shnum 48
+off Elf32_Ehdr.e_shstrndx 50
+off Elf32_Shdr.sh_name 0
+off Elf32_Shdr.sh_type 4
+off Elf32_Shdr.sh_flags 8
+off Elf32_Shdr.sh_addr 12
+off Elf32_Shdr.sh_offset 16
+off Elf32_Shdr.sh_size 20
+off Elf32_Shdr.sh_link 24
+off Elf32_Shdr.sh_info 28
+off Elf32_Shdr.sh_addralign 32
+off Elf32_Shdr.sh_entsize 36
+off Elf32_Sym.st_name 0
+off Elf32_Sym.st_value 4
+off Elf32_Sym.st_size 8
+off Elf32_Sym.st_info 12
+off Elf32_Sym.st_other 13
+off Elf32_Sym.st_shndx 14
+off Elf32_Rel.r_offset 0
+off Elf32_Rel.r_info 4
+off Elf32_Rela.r_offset 0
+off Elf32_Rela.r_info 4
+off Elf32_Rela.r_addend 8
+off Elf64_Ehdr.e_ident 0
+off Elf64_Ehdr.e_type 16
+off Elf64_Ehdr.e_machine 18
+off Elf64_Ehdr.e_version 20
+off Elf64_Ehdr.e_entry 24
+off Elf64_Ehdr.e_phoff 32
+off Elf64_Ehdr.e_shoff 40
+off Elf64_Ehdr.e_flags 48
+off Elf64_Ehdr.e_ehsize 52
+off Elf64_Ehdr.e_phentsize 54
+off Elf64_Ehdr.e_phnum 56
+off Elf64_Ehdr.e_shentsize 58
+off Elf64_Ehdr.e_shnum 60
+off Elf64_Ehdr.e_shstrndx 62
+off Elf64_Shdr.sh_name 0
+off Elf64_Shdr.sh_type 4
+off Elf64_Shdr.sh_flags 8
+off Elf64_Shdr.sh_addr 16
+off Elf64_Shdr.sh_offset 24
+off Elf64_Shdr.sh_size 32
+off Elf64_Shdr.sh_link 40
+off Elf64_Shdr.sh_info 44
+off Elf64_Shdr.sh_addralign 48
+off Elf64_Shdr.sh_entsize 56
+off Elf64_Sym.st_name 0
+off Elf64_Sym.st_value 8
+off Elf64_Sym.st_size 16
+off Elf64_Sym.st_info 4
+off Elf64_Sym.st_other 5
+off Elf64_Sym.st_shndx 6
+off Elf64_Rel.r_offset 0
+off Elf64_Rel.r_info 8
+off Elf64_Rela.r_offset 0
+off Elf64_Rela.r_info 8
+off Elf64_Rela.r_addend 16
+ST 2 1 1 2
+R32 18 52
+R64 5 7
+ntohl 78563412 d4c3b2a1
+ntohs 3412
