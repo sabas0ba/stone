@@ -14,13 +14,14 @@
 #             カーネル (S4。11.5 節)
 #   sh6       シェルの新しい世代 (S4。11 章)。stage017 の re2 を使う
 #   bc1       bc の部分集合 (S4。11.8 節)
+#   sed4      sed の新しい世代 (S5。12.8 節)。stage017 の re2 を使う
 #   hcc       Kbuild の HOSTCC として呼ぶドライバ (S5。12.6 節)
 #   cc15atcmd cc15at (stage015) を 'E' の前置部で組み直した OS のコマンド
 #             (S5。12.6 節)
 #
 # libc27・libc28 と npp1・ncc・mk21・sh6・bc1 は cc15as で訳し，前処理は
 # stage016 の pp (tmp/build/pp16.bin) で行う。npp1・ncc・mk21 は libc27 と，
-# sh6・bc1 は libc28 と，hcc は libc29 とリンクする。kernel30〜kernel32 は kernel29 と同じ手順 (cc15p と
+# sh6・bc1・sed4 は libc28 と，hcc は libc29 とリンクする。kernel30〜kernel32 は kernel29 と同じ手順 (cc15p と
 # ld16。前置部は 'K') で組む
 
 # libc29 で足した下の階層の見出し (sys/mman.h・netinet/in.h)
@@ -174,6 +175,13 @@ build_stage019() {
            tmp/build/l28_*.o tmp/build/rt64.o tmp/build/rtfp.o \
            tools/ld18.sh \
         -- prog_run 28 bc1 || return 1
+    step sed4 sed4 \
+        -- stage019/sed4.c stage017/re2.h stage019/libc28/include/*.h \
+           stage019/libc28/include/sys/*.h tmp/build/re2_19.o \
+           tmp/build/pp16.bin tmp/build/cc15as.bin tmp/build/ld18.bin \
+           tmp/build/l28_*.o tmp/build/rt64.o tmp/build/rtfp.o \
+           tools/ld18.sh \
+        -- prog_run 28 sed4 stage017/re2.h tmp/build/re2_19.o || return 1
     step hcc hcc \
         -- stage019/hcc.c stage019/libc29/include/*.h \
            stage019/libc29/include/sys/*.h \
@@ -196,10 +204,10 @@ build_stage019() {
 do_stage019() {
     # shellcheck disable=SC2046
     run_stage stage019 $(libc_outs 27) $(libc_outs 28) $(libc_outs 29) \
-        npp1 ncc mk21 re2_19.o sh6 bc1 hcc cc15atcmd kernel30.bin kernel31.bin kernel32.bin \
+        npp1 ncc mk21 re2_19.o sh6 bc1 sed4 hcc cc15atcmd kernel30.bin kernel31.bin kernel32.bin \
         -- stage019/npp1.c stage019/ncc.c stage019/mk21.c stage019/kernel30.c \
            stage019/kernel31.c stage019/kernel32.c stage019/sh6.c \
-           stage019/bc1.c stage019/hcc.c \
+           stage019/bc1.c stage019/sed4.c stage019/hcc.c \
            stage017/re2.c stage017/re2.h \
            stage019/libc27/include/*.h stage019/libc27/include/sys/*.h \
            stage019/libc27/src/*.c stage019/libc27/posix/*.c \

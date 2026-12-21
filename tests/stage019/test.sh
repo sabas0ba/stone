@@ -72,6 +72,13 @@
 #      .config・include/config・include/generated を出すこと。Kconfig の $(shell)
 #      が一時ファイルを残さないこと。5 の ncc の道具を CC に使うので，5 を飛ばせば
 #      飛ばす
+#  22. sed4 が Kbuild の呼ぶ形 (-e の並び・-ne の連結・asm-offsets の台本・
+#      正規表現の角括弧の中の区切り文字・$d とファイル・-f) で GNU sed と同じ
+#      出力を出すこと。ホスト版と stone の上の sed4 の両方で見る。stone の上の
+#      sh6 が斜線を含まない名前を PATH から探し (PATH が無ければ /bin)，
+#      見つからなければ 127 を返すこと。Kbuild を mk21・sh6・bc1・sed4 の
+#      ホスト版で回した出力が GNU make のものと一致し，sed だけが違う 17 の
+#      ものと木全体が一致すること
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -280,6 +287,25 @@ if [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && command -v "
     # #warning を出す。read と sort -n が効いていれば同じ警告が同じ行で出る
     [ "$(grep '#warning syscall' "$out/kb-mk/kb18/build.out")" = "$(grep '#warning syscall' "$out/kb-sh/kb18/build.out")" ]
     report $? "kbuild: checksyscalls.sh の警告が mk21 とホストの sh で回したものと同じ"
+
+    section "sed4: Kbuild の sed を sed4 で回して一致する (docs/stage019-linux.md 12.8)"
+
+    sh tools/sed4.sh host > /dev/null 2>&1
+    report $? "host: sed4 をホストの cc で組む"
+    rm -rf "$out/kb-sed"
+    KB18_MAKE="$repo_root/tmp/mk21/mk21" KB18_NCC="$repo_root/tmp/npp1/ncc" \
+        KB18_SH="$repo_root/tmp/sh6/sh6" KB18_BC="$repo_root/tmp/bc1/bc1" \
+        KB18_SED="$repo_root/tmp/sed4/sed4" \
+        sh tools/kb18.sh run "$out/kb-sed" allnoconfig "$cfg" > "$out/kb-sed.log" 2>&1
+    report $? "kbuild: mk21・sh6・bc1・sed4 で設定と vmlinux・Image まで組む"
+    sh tools/kb18.sh cmp "$out/kb-ref" "$out/kb-sed" > "$out/kb-cmp-sed.log" 2>&1
+    r=$?
+    tail -n 1 "$out/kb-cmp-sed.log"
+    report $r "kbuild: GNU make で回したものと生成物と依存の記録 (.cmd) がすべて一致する"
+    sh tools/kb18.sh tree "$out/kb-sh" "$out/kb-sed" > "$out/kb-tree-sed.log" 2>&1
+    r=$?
+    tail -n 1 "$out/kb-tree-sed.log"
+    report $r "kbuild: sed だけが違う mk21・sh6・bc1 のものと木全体が一致する"
 else
     echo "skip Linux のソースか conf が無い (sh tools/fetch.sh linux54，sh tools/kconfref.sh flex)。**この節は検査していない**"
 fi
@@ -369,6 +395,38 @@ if [ -f "$linux/kernel/time/timeconst.bc" ]; then
 else
     echo "skip Linux のソースが無い (sh tools/fetch.sh linux54)。**timeconst.bc は検査していない**"
 fi
+
+section "sed4: Kbuild の呼ぶ形と stone の上の PATH (docs/stage019-linux.md 12.8)"
+
+# 期待はホストの GNU sed 4.9 で作った (tools/sed4.sh の頭の註)
+sedt=tests/stage019/sed
+sh tools/sed4.sh host > /dev/null 2>&1
+report $? "host: sed4 をホストの cc で組む"
+sh tools/sed4.sh check-host "$out/sed-host" > /dev/null 2>&1
+sh tools/sed4.sh stone "$out/sed" > "$out/sed.log" 2>&1
+for n in subarch firstword asmoffsets lastline trailing ksymtab bracket group1 group2 group3 group4; do
+    case "$n" in
+    subarch) what="-e を 12 個並べた SUBARCH の置換" ;;
+    firstword) what="s/ .*// で最初の語を残す" ;;
+    asmoffsets) what="-ne と asm-offsets の台本 (: の区切り・[[:space:]]・組・{ } と ;)" ;;
+    lastline) what="\$d とファイルの引数" ;;
+    trailing) what="行末の空白を消す" ;;
+    ksymtab) what="-ne と番地付きの s///p (ksymtab の EXTERN)" ;;
+    bracket) what="角括弧の式の中の区切り文字 (] の先頭・[^/]・[|]・[^,[:space:]])" ;;
+    group1) what="-nes/b/B/p (語の残りを台本にする)" ;;
+    group2) what="-ne の後の -e" ;;
+    group3) what="-nf 台本のファイル" ;;
+    group4) what="-n と -e を分けて書く (従来の形)" ;;
+    esac
+    for w in sed-host sed; do
+        case "$w" in sed-host) where=host ;; *) where=stone ;; esac
+        cmp -s "$sedt/$n.expect" "$out/$w/$n.out" && [ "$(cat "$out/$w/$n.st")" = 0 ]
+        report $? "$where: $n ($what) が GNU sed と同じ出力を出す"
+    done
+done
+# stone の上の sh6 の PATH の引き方 (tools/sed4.sh の頭の註)
+printf '/bin/sed\nb\nst=127\nhello from script\nhello from cwd\n' | cmp -s - "$out/sed/path.out"
+report $? "stone: sh6 が PATH から命令を探す (command -v・PATH が無いとき /bin・見つからなければ 127・#! の無い台本・斜線を含む名前)"
 
 section "kernel30: 64 語を超える引数を子に渡す (docs/stage019-linux.md 9 章)"
 

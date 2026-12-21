@@ -1,0 +1,6 @@
+#define SAMPLE_A 16 /* offsetof(struct sample, a) */
+#define SAMPLE_B 24 /* offsetof(struct sample, b) */
+
+/* Second group */
+#define SAMPLE_SIZE 40 /* sizeof(struct sample) */
+#define SAMPLE_C 8 /* offsetof(struct sample, c) */

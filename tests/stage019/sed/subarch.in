@@ -1,0 +1,14 @@
+riscv64
+i686
+x86_64
+sun4u
+armv7l
+sa110
+s390x
+parisc64
+ppc64le
+mips64el
+sh4a
+aarch64
+riscv32
+alpha

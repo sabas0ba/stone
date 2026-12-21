@@ -1,0 +1,4 @@
+0000 l d ___ksymtab+sample_open 0000 x
+0004 l d ___ksymtab+sample_close 0004 y
+0008 l d .text 0000 z
+000c l d ___ksymtab_gpl+sample_gpl 0008 w

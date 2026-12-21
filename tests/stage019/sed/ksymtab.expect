@@ -1,0 +1,3 @@
+EXTERN(sample_open)
+EXTERN(sample_close)
+EXTERN(sample_gpl)
