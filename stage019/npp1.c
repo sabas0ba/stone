@@ -26,7 +26,10 @@
  *
  * 同じ header を何度も読まないため，全体が `#ifndef X` / `#define X` …
  * `#endif` で囲まれたファイルは，X が定義されていれば 2 度目から開かない
- * (GCC の multiple-include optimization と同じ判定)。
+ * (GCC の multiple-include optimization と同じ判定)。#include の探索で試した
+ * 経路の有無は覚えておき，同じ経路を 2 度開かない。
+ *
+ * stone の libc は FILE を緩衝しないので，出力は npp1 の中で溜めて書く。
  *
  * C89 で書く。cc15as (stone) とホストの gcc の両方で組む。
  */
@@ -37,8 +40,11 @@
 typedef long long i64;
 typedef unsigned long long u64;
 
+static void oflush(void);
+
 static void die(const char *file, int line, const char *msg, const char *arg)
 {
+    oflush();
     if (file)
         fprintf(stderr, "npp1: %s:%d: %s%s%s\n", file, line, msg, arg ? ": " : "", arg ? arg : "");
     else
@@ -50,11 +56,15 @@ static void die(const char *file, int line, const char *msg, const char *arg)
  * 線形に辿る。展開の度に小さな塊を確保と解放をすると断片が増え，stone の上で
  * 処理が二乗になる。そこで塊の大きさを 2 の冪の級に切り上げ，解放した塊は
  * 級ごとの列に持って次の確保に使う。libc へは返さない。塊の頭の 8 バイトに
- * 級を置く */
+ * 級を置く。4 KiB までの級の新しい塊は 256 KiB の領域から切り出す */
 #define POOL_HDR 8
 #define POOL_MIN 4              /* 最小の級 (16 バイト) */
 #define POOL_NCLASS 32
 static void *pool_free[POOL_NCLASS];
+#define POOL_ARENA (256L * 1024)
+#define POOL_ARENA_MAXC 12      /* 4 KiB までの級は領域から切り出す */
+static char *arena;
+static long arena_left;
 
 static int pool_class(long n)
 {
@@ -74,9 +84,22 @@ static void *pool_get(long n)
     if (p)
         pool_free[c] = *(void **)(p + POOL_HDR);
     else {
-        p = malloc((size_t)1 << c);
-        if (!p)
-            die(0, 0, "記憶域が足りない", 0);
+        if (c <= POOL_ARENA_MAXC) {
+            /* 小さな塊は大きな領域から切り出す (libc の malloc を呼ぶ回数を減らす) */
+            if (arena_left < (1L << c)) {
+                arena = malloc((size_t)POOL_ARENA);
+                if (!arena)
+                    die(0, 0, "記憶域が足りない", 0);
+                arena_left = POOL_ARENA;
+            }
+            p = arena;
+            arena += 1L << c;
+            arena_left -= 1L << c;
+        } else {
+            p = malloc((size_t)1 << c);
+            if (!p)
+                die(0, 0, "記憶域が足りない", 0);
+        }
         *(int *)p = c;
     }
     return p + POOL_HDR;
@@ -138,6 +161,9 @@ struct name {
     struct macro *macro;        /* 定義されたマクロ (無ければ 0) */
     int special;                /* 1: __LINE__  2: __FILE__  3: __COUNTER__  4: _Pragma
                                  * 5: __VA_ARGS__  6: defined */
+    /* 名前がファイルの経路の時 */
+    int fstate;                 /* 0: 未だ調べていない 1: 有る 2: 無い */
+    struct name *guard;         /* include guard のマクロ (#pragma once は専用の名前) */
 };
 
 #define NHASH 16384
@@ -179,6 +205,7 @@ struct macro;
 struct hset {
     struct macro *m;
     struct hset *next;
+    struct hset *hnext;         /* 同じ (next, m) を探す表の鎖 */
 };
 
 struct tok {
@@ -222,11 +249,24 @@ struct macro {
     struct tlist body;
 };
 
+/* 隠し集合は要素の有無だけを見るので，同じ (残り, 要素) の節は 1 つにまとめて
+ * 共有する。展開の度に同じ集合を作り直さないので，確保が減り，和の結果も
+ * 引き直せる */
+#define HS_NHASH 65536
+static struct hset *hs_tab[HS_NHASH];
+
 static struct hset *hs_add(struct hset *h, struct macro *m)
 {
-    struct hset *x = xmalloc(sizeof(struct hset));
+    unsigned long k = (((unsigned long)h >> 3) * 31UL + ((unsigned long)m >> 3)) % HS_NHASH;
+    struct hset *x;
+    for (x = hs_tab[k]; x; x = x->hnext)
+        if (x->next == h && x->m == m)
+            return x;
+    x = xmalloc(sizeof(struct hset));
     x->m = m;
     x->next = h;
+    x->hnext = hs_tab[k];
+    hs_tab[k] = x;
     return x;
 }
 
@@ -238,12 +278,29 @@ static int hs_has(struct hset *h, struct macro *m)
     return 0;
 }
 
+/* 和は同じ組を何度も求めるので，直前の結果を組ごとの表に残す */
+#define HS_NUNION 4096
+static struct hset *hu_a[HS_NUNION], *hu_b[HS_NUNION], *hu_r[HS_NUNION];
+
 static struct hset *hs_union(struct hset *a, struct hset *b)
 {
-    for (; b; b = b->next)
-        if (!hs_has(a, b->m))
-            a = hs_add(a, b->m);
-    return a;
+    unsigned long k;
+    struct hset *r, *x;
+    if (!b || a == b)
+        return a;
+    if (!a)
+        return b;
+    k = (((unsigned long)a >> 3) * 31UL + ((unsigned long)b >> 3)) % HS_NUNION;
+    if (hu_a[k] == a && hu_b[k] == b)
+        return hu_r[k];
+    r = a;
+    for (x = b; x; x = x->next)
+        if (!hs_has(r, x->m))
+            r = hs_add(r, x->m);
+    hu_a[k] = a;
+    hu_b[k] = b;
+    hu_r[k] = r;
+    return r;
 }
 
 static struct hset *hs_inter(struct hset *a, struct hset *b)
@@ -287,13 +344,6 @@ static struct src *cur;
 static struct cond *conds;
 static int ncond, ccond;
 
-struct guard {
-    const char *path;
-    struct name *macro;
-    struct guard *next;
-};
-
-static struct guard *guards;
 
 static int asm_mode;
 static int no_markers;
@@ -376,6 +426,44 @@ static char *dirname_of(const char *path)
 /* ---- 出力 ---- */
 
 static FILE *out;
+
+/* 出力の緩衝。stone の libc は FILE を緩衝しないので，字句ごとに書くと
+ * 字句ごとに write を呼ぶ。npp1 の中で溜めて大きな塊で書く */
+#define OBUF 65536
+static char *obuf;
+static long obn;
+
+static void oflush(void)
+{
+    long n = obn;
+    if (!out || n == 0)
+        return;
+    obn = 0;
+    if ((long)fwrite(obuf, 1, (size_t)n, out) != n)
+        die(0, 0, "書けない", 0);
+}
+
+static void oputc(int c)
+{
+    if (obn == OBUF)
+        oflush();
+    obuf[obn++] = (char)c;
+}
+
+static void oputs(const char *p)
+{
+    long n = (long)strlen(p);
+    if (obn + n > OBUF) {
+        oflush();
+        if (n > OBUF) {
+            if ((long)fwrite((void *)p, 1, (size_t)n, out) != n)
+                die(0, 0, "書けない", 0);
+            return;
+        }
+    }
+    memcpy(obuf + obn, p, (size_t)n);
+    obn += n;
+}
 static int out_bol = 1;         /* 出力の行の頭 */
 static struct tok last_out;     /* 直前に出した字句 (空白の判断のため) */
 static int have_last;
@@ -385,14 +473,20 @@ static int out_line;            /* 出力の行が入力のどの行に当たる
 
 static void put_marker(struct src *s, int flag)
 {
+    char nb[32];
     if (no_markers)
         return;
     if (!out_bol)
-        putc('\n', out);
-    fprintf(out, "# %d \"%s\"", s->line, s->lname);
-    if (flag)
-        fprintf(out, " %d", flag);
-    putc('\n', out);
+        oputc('\n');
+    sprintf(nb, "# %d \"", s->line);
+    oputs(nb);
+    oputs(s->lname);
+    oputc('"');
+    if (flag) {
+        sprintf(nb, " %d", flag);
+        oputs(nb);
+    }
+    oputc('\n');
     out_bol = 1;
     have_last = 0;
     mark_path = s->path;
@@ -450,7 +544,7 @@ static void emit(struct tok *t)
             out_line++;
             return;
         }
-        putc('\n', out);
+        oputc('\n');
         out_bol = 1;
         have_last = 0;
         out_line++;
@@ -460,10 +554,10 @@ static void emit(struct tok *t)
      * 前後) でだけ行う。ファイルやマクロの本体で隣り合っていた字句はそのまま並べる */
     if (!out_bol && have_last
         && (t->space || (((t->bnd & 1) || (last_out.bnd & 2)) && would_paste(&last_out, t))))
-        putc(' ', out);
+        oputc(' ');
     else if (out_bol && t->space && asm_mode)
-        putc(' ', out);
-    fputs(t->n->s, out);
+        oputc(' ');
+    oputs(t->n->s);
     out_bol = 0;
     last_out = *t;
     have_last = 1;
@@ -480,6 +574,9 @@ static const char *puncts[] = {
 static int peekc(struct src *s, long k)
 {
     long p = s->pos;
+    /* 多くは継続の無い 1 文字先なので，先にその場合を見る */
+    if (k == 0 && s->buf[p] != '\\')
+        return p >= s->len ? -1 : (unsigned char)s->buf[p];
     /* 行の継続 (\ 改行) を飛ばして k 文字先を見る */
     for (;;) {
         while (s->buf[p] == '\\' && s->buf[p + 1] == '\n')
@@ -495,7 +592,15 @@ static int peekc(struct src *s, long k)
 
 static int getch(struct src *s)
 {
-    int c;
+    int c = (unsigned char)s->buf[s->pos];
+    if (c != '\\') {
+        if (s->pos >= s->len)
+            return -1;
+        s->pos++;
+        if (c == '\n')
+            s->line++;
+        return c;
+    }
     while (s->buf[s->pos] == '\\' && s->buf[s->pos + 1] == '\n') {
         s->pos += 2;
         s->line++;
@@ -508,10 +613,20 @@ static int getch(struct src *s)
     return c;
 }
 
+/* 識別子を成す文字の表 (main で埋める) */
+static char idc_tab[256];
+
+static void init_idc(void)
+{
+    int c;
+    for (c = 0; c < 256; c++)
+        idc_tab[c] = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '_' || c == '$';
+}
+
 static int isidc(int c)
 {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
-        || c == '$';
+    return c >= 0 && idc_tab[c];
 }
 
 /* 字句の綴りを溜める器 */
@@ -543,6 +658,14 @@ static int skip_space(struct src *s)
             getch(s);
             getch(s);
             for (;;) {
+                /* 注釈の中は * と \ のほかは読み飛ばすだけでよい */
+                c = (unsigned char)s->buf[s->pos];
+                if (c != '*' && c != '\\' && s->pos < s->len) {
+                    s->pos++;
+                    if (c == '\n')
+                        s->line++;
+                    continue;
+                }
                 c = getch(s);
                 if (c < 0)
                     die(s->path, line, "注釈が閉じていない", 0);
@@ -568,7 +691,9 @@ static int skip_space(struct src *s)
 static void lex(struct src *s, struct tok *t, int hdr)
 {
     int c, q;
-    memset(t, 0, sizeof *t);
+    t->noexp = 0;
+    t->hs = 0;
+    t->bnd = 0;
     t->space = skip_space(s);
     t->line = s->line;
     lbn = 0;
@@ -642,6 +767,16 @@ static void lex(struct src *s, struct tok *t, int hdr)
         return;
     }
     if (isidc(c) && !(c >= '0' && c <= '9')) {
+        /* 継続を含まない識別子は読み込んだ領域から直に名前の表へ引く */
+        long p = s->pos;
+        while (idc_tab[(unsigned char)s->buf[p]])
+            p++;
+        if (s->buf[p] != '\\') {
+            t->kind = T_IDENT;
+            t->n = intern(s->buf + s->pos, (int)(p - s->pos));
+            s->pos = p;
+            return;
+        }
         while (isidc(peekc(s, 0)))
             lb_put(getch(s));
         t->kind = T_IDENT;
@@ -668,11 +803,14 @@ static void lex(struct src *s, struct tok *t, int hdr)
         t->n = intern(lb, (int)lbn);
         return;
     }
-    {
+    if (strchr("%.<>-+=!&|*/^#:", c)) {
         int i;
         for (i = 0; puncts[i]; i++) {
-            int k, l = (int)strlen(puncts[i]);
-            for (k = 0; k < l; k++)
+            int k, l;
+            if (puncts[i][0] != c)
+                continue;
+            l = (int)strlen(puncts[i]);
+            for (k = 1; k < l; k++)
                 if (peekc(s, k) != (unsigned char)puncts[i][k])
                     break;
             if (k == l) {
@@ -759,17 +897,47 @@ static void pop_file(void)
     if (ncond != s->ncond0)
         die(s->path, s->line, "#if が閉じていない", 0);
     if (s->gstate == 3 && s->gname) {
-        struct guard *g = xmalloc(sizeof(struct guard));
-        g->path = s->path;
-        g->macro = s->gname;
-        g->next = guards;
-        guards = g;
+        intern(s->path, (int)strlen(s->path))->guard = s->gname;
     }
     cur = s->up;
     xfree(s->buf);
     xfree(s);
     if (cur)
         put_marker(cur, 2);
+}
+
+/* 読み飛ばす枝で，指令でない行の残りを字句に分けずに飛ばす。注釈と
+ * 文字列・文字の定数の中の記号は行の区切りや注釈の始まりと見ない。改行は
+ * 読まずに残す */
+static void skip_line(struct src *s)
+{
+    for (;;) {
+        int c = peekc(s, 0), q;
+        if (c < 0 || c == '\n')
+            return;
+        if (c == '/' && (peekc(s, 1) == '*' || peekc(s, 1) == '/')) {
+            skip_space(s);
+            continue;
+        }
+        getch(s);
+        if (c != '"' && c != '\'')
+            continue;
+        q = c;
+        for (;;) {
+            c = peekc(s, 0);
+            if (c < 0 || c == '\n')
+                break;
+            getch(s);
+            if (c == '\\') {
+                c = peekc(s, 0);
+                if (c >= 0 && c != '\n')
+                    getch(s);
+                continue;
+            }
+            if (c == q)
+                break;
+        }
+    }
 }
 
 /* ファイルから字句を 1 つ読む。指令は処理し，読み飛ばす枝の字句は捨てる */
@@ -782,6 +950,16 @@ static int lex_file(struct tok *t)
         if (s->dep_pending) {
             s->dep_pending = 0;
             add_dep(s->path, -2);
+        }
+        if (s->bol && skipping() && !asm_mode) {
+            /* 行の頭が # でなければ指令ではないので，行の残りを飛ばす */
+            int c;
+            skip_space(s);
+            c = peekc(s, 0);
+            if (c >= 0 && c != '\n' && c != '#') {
+                skip_line(s);
+                continue;
+            }
         }
         lex(s, t, 0);
         if (t->kind == T_EOF) {
@@ -1276,14 +1454,14 @@ static void do_pragma_op(struct ctx *c, struct tlist *outl, int stream)
         return;
     }
     if (!out_bol)
-        putc('\n', out);
-    fputs("#pragma ", out);
+        oputc('\n');
+    oputs("#pragma ");
     for (i = 1; i < n - 1; i++) {
         if (p[i] == '\\' && (p[i + 1] == '"' || p[i + 1] == '\\'))
             i++;
-        putc(p[i], out);
+        oputc(p[i]);
     }
-    putc('\n', out);
+    oputc('\n');
     out_bol = 1;
     have_last = 0;
 }
@@ -1693,6 +1871,19 @@ static int parent_active(void)
     return ncond < 2 || conds[ncond - 2].active;
 }
 
+/* ファイルが有るか。探索は同じ経路を何度も試すので，結果を名前の表に残す */
+static int file_exists(const char *path)
+{
+    struct name *n = intern(path, (int)strlen(path));
+    if (!n->fstate) {
+        FILE *f = fopen(path, "rb");
+        n->fstate = f ? 1 : 2;
+        if (f)
+            fclose(f);
+    }
+    return n->fstate == 1;
+}
+
 /* #include のファイルを探す。見つけた経路を返し，*didx に探索の階層の番号 */
 static char *find_include(const char *name, int quote, int next_after, int *didx, int *system)
 {
@@ -1700,9 +1891,7 @@ static char *find_include(const char *name, int quote, int next_after, int *didx
     char *p;
     *system = 0;
     if (name[0] == '/') {
-        FILE *f = fopen(name, "rb");
-        if (f) {
-            fclose(f);
+        if (file_exists(name)) {
             *didx = -1;
             return xstrdup(name);
         }
@@ -1712,18 +1901,13 @@ static char *find_include(const char *name, int quote, int next_after, int *didx
         p = xmalloc((long)strlen(cur->dir) + (long)strlen(name) + 1);
         strcpy(p, cur->dir);
         strcat(p, name);
-        {
-            FILE *f = fopen(p, "rb");
-            if (f) {
-                fclose(f);
-                *didx = -1;
-                return p;
-            }
+        if (file_exists(p)) {
+            *didx = -1;
+            return p;
         }
         xfree(p);
     }
     for (i = next_after >= 0 ? next_after + 1 : 0; i < nidir; i++) {
-        FILE *f;
         if (idirs[i].kind == 0 && !quote)
             continue;
         p = xmalloc((long)strlen(idirs[i].path) + (long)strlen(name) + 2);
@@ -1731,9 +1915,7 @@ static char *find_include(const char *name, int quote, int next_after, int *didx
         if (p[0] && p[strlen(p) - 1] != '/')
             strcat(p, "/");
         strcat(p, name);
-        f = fopen(p, "rb");
-        if (f) {
-            fclose(f);
+        if (file_exists(p)) {
             *didx = i;
             *system = idirs[i].kind == 2;
             return p;
@@ -1745,11 +1927,8 @@ static char *find_include(const char *name, int quote, int next_after, int *didx
 
 static int guarded(const char *path)
 {
-    struct guard *g;
-    for (g = guards; g; g = g->next)
-        if (strcmp(g->path, path) == 0)
-            return g->macro->macro != 0;
-    return 0;
+    struct name *n = intern(path, (int)strlen(path));
+    return n->guard && n->guard->macro != 0;
 }
 
 /* defer なら依存への記録をファイルを読み始める時まで遅らせる (-include は
@@ -1998,24 +2177,21 @@ static void directive(struct src *s)
         read_line(s, &l, 0);
         if (l.n >= 1 && strcmp(l.v[0].n->s, "once") == 0) {
             /* #pragma once: 同じファイルを 2 度読まない */
-            struct guard *g = xmalloc(sizeof(struct guard));
-            g->path = s->path;
-            g->macro = intern("__npp1_pragma_once__", 20);
-            if (!g->macro->macro)
+            struct name *g = intern("__npp1_pragma_once__", 20);
+            if (!g->macro)
                 define_cmdline("__npp1_pragma_once__");
-            g->next = guards;
-            guards = g;
+            intern(s->path, (int)strlen(s->path))->guard = g;
             xfree(l.v);
             return;
         }
         if (!out_bol)
-            putc('\n', out);
-        fputs("#pragma", out);
+            oputc('\n');
+        oputs("#pragma");
         for (i = 0; i < l.n; i++) {
-            putc(' ', out);
-            fputs(l.v[i].n->s, out);
+            oputc(' ');
+            oputs(l.v[i].n->s);
         }
-        putc('\n', out);
+        oputc('\n');
         out_bol = 1;
         have_last = 0;
         xfree(l.v);
@@ -2073,16 +2249,16 @@ static void directive(struct src *s)
         memset(&l, 0, sizeof l);
         read_line(s, &l, 0);
         if (!out_bol)
-            putc('\n', out);
-        putc('#', out);
-        fputs(t.space ? " " : "", out);
-        fputs(t.n->s, out);
+            oputc('\n');
+        oputc('#');
+        oputs(t.space ? " " : "");
+        oputs(t.n->s);
         for (i = 0; i < l.n; i++) {
             if (l.v[i].space)
-                putc(' ', out);
-            fputs(l.v[i].n->s, out);
+                oputc(' ');
+            oputs(l.v[i].n->s);
         }
-        putc('\n', out);
+        oputc('\n');
         out_bol = 1;
         have_last = 0;
         xfree(l.v);
@@ -2149,11 +2325,15 @@ int main(int argc, char **argv)
     int nincs = 0, i, lang = -1;
     struct ctx c;
 
+    init_idc();
     intern("__LINE__", 8)->special = 1;
     intern("__FILE__", 8)->special = 2;
     intern("__COUNTER__", 11)->special = 3;
     intern("_Pragma", 7)->special = 4;
     out = stdout;
+    obuf = malloc(OBUF);
+    if (!obuf)
+        die(0, 0, "記憶域が足りない", 0);
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         const char *arg = i + 1 < argc ? argv[i + 1] : 0;
@@ -2248,7 +2428,8 @@ int main(int argc, char **argv)
     }
     expand(&c, 0, 1);
     if (!out_bol)
-        putc('\n', out);
+        oputc('\n');
+    oflush();
     if (outname && fclose(out) != 0)
         die(0, 0, "書けない", outname);
     write_deps();
