@@ -122,18 +122,29 @@ int ungetc(int c, FILE *f) {
   return c & 255;
 }
 
+/* 押し戻した 1 バイトを先に渡し，残りは read でまとめて読む。read は
+ * 求めた量より少なく返すことがある (管など) ので，尽きるまで繰り返す。
+ * 1 バイトずつ fgetc で読むと 1 バイトごとに read を呼び，大きなファイルで
+ * 遅い (docs/stage019-linux.md 12.11) */
 size_t fread(void *buf, size_t size, size_t n, FILE *f) {
   size_t i;
   size_t tot;
-  int c;
+  int r;
   char *p;
 
   p = (char *)buf;
   tot = size * n;
-  for (i = 0; i < tot; i++) {
-    c = fgetc(f);
-    if (c == EOF) break;
-    p[i] = c;
+  i = 0;
+  if (tot > 0 && f->back >= 0) {
+    p[i] = f->back;
+    i = i + 1;
+    f->back = -1;
+  }
+  while (i < tot) {
+    r = read(f->fd, p + i, tot - i);
+    if (r < 0) { f->err = 1; break; }
+    if (r == 0) { f->eof = 1; break; }
+    i = i + r;
   }
   if (size == 0) return 0;
   return i / size;
