@@ -58,6 +58,15 @@
 #      netinet/in.h・rename・popen・pclose・mmap が，cc15at で訳した検査の
 #      プログラムを kernel32 の上で走らせて，ホストの glibc と同じ結果を出す
 #      こと。rename は kernel32 の rename (507) による
+#  19. stone の上の hcc が Kbuild の HOSTCC の命令行 (-Wp,-MMD・-c・.o の結合・
+#      .c からの直の結合・-E・C++ の確かめ) のまま組み，組んだプログラムが
+#      ホストの glibc と同じ結果を出すこと。依存の記録が gcc と同じ形であること。
+#      OS のコマンドにした cc15at が素の実行の cc15at と同じ .o を出すこと。
+#      結合の誤りを標準エラーに出し，出力を残さないこと
+#  20. hcc が stone の上で Linux の補助プログラム (fixdep・mk_elfconfig・modpost・
+#      gen_init_cpio) を組み，その出力が Kbuild がホストの gcc で組んだものと
+#      同じであること。elfconfig.h の HOST_ELFCLASS だけは stone が ILP32 なので
+#      ELFCLASS32 になる。5 の Kbuild の生成物を使うので，5 を飛ばせば飛ばす
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -416,5 +425,145 @@ report $? "libc29: perror が標準エラーに接頭辞と errno の文を書�
 # l29y は作ったものを片づけ，popen の一時ファイルも残さない
 [ "$(cd "$l29/res" && ls -A | tr '\n' ' ')" = "bin boot dev go.sh l29e l29e.out l29x l29x.out l29y l29y.out sh2 " ]
 report $? "libc29: popen の一時ファイルと検査の作業ファイルが残らない"
+
+
+section "hcc: stone の上の HOSTCC (docs/stage019-linux.md 12.6)"
+
+# Kbuild の HOSTCC の命令行と同じ形で hcc を起動する。sh6 を /bin/sh に置き，
+# go.sh (sh2) から t.sh を走らせる。sh6 は PATH を引かないので経路で書く
+hf='-Wall -Wmissing-prototypes -Wstrict-prototypes -O2 -fomit-frame-pointer -std=gnu89'
+hr=$out/hcc/root
+rm -rf "$out/hcc"
+mkdir -p "$hr/bin"
+cp tmp/build/sh6 "$hr/bin/sh"
+sh tools/hcc19.sh root "$hr"
+cp tests/stage019/user/hcc1.h tests/stage019/user/hcc1.c tests/stage019/user/hcc2.c "$hr/"
+printf 'int no_such_function(void);\nint main(void) { return no_such_function(); }\n' > "$hr/undef.c"
+echo 'bin/sh t.sh > t.out' > "$hr/go.sh"
+{
+    echo "/bin/hcc -Wp,-MMD,.hcc1.o.d $hf -c -o hcc1.o hcc1.c"
+    echo 'echo "c1 $?"'
+    echo "/bin/hcc -Wp,-MMD,.hcc2.o.d $hf -c -o hcc2.o hcc2.c"
+    echo 'echo "c2 $?"'
+    echo '/bin/hcc -o hcc1 hcc1.o hcc2.o'
+    echo 'echo "link $?"'
+    echo './hcc1 > hcc1.out'
+    echo 'echo "run $?"'
+    echo "/bin/hcc -Wp,-MMD,.hcc1b.d $hf -o hcc1b hcc1.c hcc2.c"
+    echo 'echo "direct $?"'
+    echo './hcc1b > hcc1b.out'
+    echo 'echo "runb $?"'
+    echo "/bin/hcc $hf -E -o hcc1.i hcc1.c"
+    echo 'echo "e $?"'
+    echo '/bin/hcc -E -x c++ - -o /dev/null -I./scripts/gcc-plugins < hcc1.c 2> cxx.err'
+    echo 'echo "cxx $?"'
+    echo '/bin/hcc --version > ver.out'
+    echo 'echo "ver $?"'
+    echo '/bin/hcc -o undef undef.c 2> undef.err'
+    echo 'echo "undef $?"'
+} > "$hr/t.sh"
+OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$hr" "$out/hcc/res"
+hres=$out/hcc/res
+hrc() { sed -n "s/^$1 //p" "$hres/t.out"; }
+[ "$(hrc c1)" = 0 ] && [ "$(hrc c2)" = 0 ] && [ "$(hrc link)" = 0 ] && [ "$(hrc run)" = 0 ] &&
+    cmp -s tests/stage019/user/hcc1.want "$hres/hcc1.out"
+report $? "hcc: -c で二つの単位を訳し .o を結合したプログラムがホストの glibc と同じ結果を出す (sscanf・vprintf・stdint.h)"
+[ "$(hrc direct)" = 0 ] && [ "$(hrc runb)" = 0 ] && cmp -s tests/stage019/user/hcc1.want "$hres/hcc1b.out"
+report $? "hcc: 二つの .c から直に結合したプログラムが同じ結果を出す"
+cmp -s tests/stage019/user/hcc1.d.want "$hres/.hcc1.o.d" &&
+    [ "$(cat "$hres/.hcc1b.d")" = 'hcc2.o: hcc2.c hcc1.h' ]
+report $? "hcc: -Wp,-MMD の依存の記録が gcc と同じ形 (-c は出力の名前，直の結合は最後の単位の .o が目標)"
+[ "$(hrc e)" = 0 ] && { cat "$hres/hcc1.i"; printf '\004'; } > "$out/hcc/hcc1.i4" &&
+    sh tools/env.sh qemu tmp/build/cc15at.bin < "$out/hcc/hcc1.i4" > "$out/hcc/hcc1.o" &&
+    cmp -s "$out/hcc/hcc1.o" "$hres/hcc1.o"
+report $? "cc15atcmd: OS のコマンドにした cc15at が素の実行の cc15at と同じ .o を出す"
+[ "$(hrc cxx)" = 1 ] && grep -q 'c++' "$hres/cxx.err"
+report $? "hcc: C++ の確かめ (-x c++) は誤りになる (Kbuild の gcc-plugins の確かめを通さない)"
+[ "$(hrc ver)" = 0 ] && grep -q '^hcc ' "$hres/ver.out"
+report $? "hcc: --version に答える"
+[ "$(hrc undef)" != 0 ] && [ ! -e "$hres/undef" ] && grep -q 'no_such_function' "$hres/undef.err"
+report $? "hcc: 結合の誤りは標準エラーに ld17 の診断を出し，出力を残さない"
+# 一時のファイル (.hcc.* と hcc-tmp-*) を残さない
+[ -z "$(cd "$hres" && ls -A | grep 'hcc\.\|hcc-tmp')" ]
+report $? "hcc: 一時のファイルを残さない"
+
+section "hcc: stone の上で Linux の補助プログラムを組む (docs/stage019-linux.md 12.6)"
+
+kref=$out/kb-ref
+if [ -f "$linux/Makefile" ] && [ -f "$kref/vmlinux.o" ] && [ -x "$kref/scripts/mod/modpost" ]; then
+    lr=$out/hcc/lroot
+    mkdir -p "$lr/bin" "$lr/scripts/basic" "$lr/scripts/mod" "$lr/usr" "$lr/include/linux"
+    cp tmp/build/sh6 "$lr/bin/sh"
+    sh tools/hcc19.sh root "$lr"
+    cp "$linux/scripts/basic/fixdep.c" "$lr/scripts/basic/"
+    for f in mk_elfconfig.c modpost.c modpost.h file2alias.c sumversion.c; do
+        cp "$linux/scripts/mod/$f" "$lr/scripts/mod/"
+    done
+    cp "$linux/usr/gen_init_cpio.c" "$lr/usr/"
+    cp "$linux/include/linux/license.h" "$linux/include/linux/mod_devicetable.h" "$lr/include/linux/"
+    # 対象の cc が作るもの (devicetable-offsets.h・empty.o・vmlinux.o) は 5 の Kbuild から取る
+    cp "$kref/scripts/mod/devicetable-offsets.h" "$kref/scripts/mod/empty.o" "$lr/scripts/mod/"
+    cp "$kref/vmlinux.o" "$lr/"
+    sh "$linux/usr/gen_initramfs_list.sh" -d > "$lr/cpio.list"
+    echo 'bin/sh t.sh > t.out' > "$lr/go.sh"
+    {
+        echo "/bin/hcc -Wp,-MMD,scripts/basic/.fixdep.d $hf -o scripts/basic/fixdep scripts/basic/fixdep.c"
+        echo 'echo "fixdep $?"'
+        echo "/bin/hcc -Wp,-MMD,scripts/mod/.mk_elfconfig.d $hf -o scripts/mod/mk_elfconfig scripts/mod/mk_elfconfig.c"
+        echo 'echo "mk_elfconfig $?"'
+        echo 'scripts/mod/mk_elfconfig < scripts/mod/empty.o > scripts/mod/elfconfig.h'
+        echo 'echo "elfconfig $?"'
+        for u in modpost file2alias sumversion; do
+            echo "/bin/hcc -Wp,-MMD,scripts/mod/.$u.o.d $hf -c -o scripts/mod/$u.o scripts/mod/$u.c"
+            echo "echo \"$u.o \$?\""
+        done
+        echo '/bin/hcc -o scripts/mod/modpost scripts/mod/modpost.o scripts/mod/file2alias.o scripts/mod/sumversion.o'
+        echo 'echo "modpost $?"'
+        echo "/bin/hcc -Wp,-MMD,usr/.gen_init_cpio.d $hf -o usr/gen_init_cpio usr/gen_init_cpio.c"
+        echo 'echo "gen_init_cpio $?"'
+        echo 'scripts/basic/fixdep scripts/mod/.modpost.o.d scripts/mod/modpost.o "gcc x" > modpost.o.cmd'
+        echo 'echo "run-fixdep $?"'
+        echo 'usr/gen_init_cpio -t 0 cpio.list > cpio.out 2> cpio.err'
+        echo 'echo "run-cpio $?"'
+        echo 'scripts/mod/modpost -o Module.symvers -E vmlinux.o > modpost.out 2> modpost.err'
+        echo 'echo "run-modpost $?"'
+    } > "$lr/t.sh"
+    OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$lr" "$out/hcc/lres"
+    lres=$out/hcc/lres
+    lrc() { sed -n "s/^$1 //p" "$lres/t.out"; }
+    ok=0
+    for u in fixdep mk_elfconfig modpost.o file2alias.o sumversion.o modpost gen_init_cpio; do
+        [ "$(lrc "$u")" = 0 ] || ok=1
+    done
+    [ "$ok" -eq 0 ]
+    report $? "hcc: fixdep・mk_elfconfig・modpost (3 単位)・gen_init_cpio を Kbuild の命令行のまま組む"
+    # 比べる基準: Kbuild がホストの gcc で組んだ補助プログラムを同じ入力で走らせる
+    hx=$out/hcc/host
+    mkdir -p "$hx/scripts/mod"
+    cp "$lres/scripts/mod/.modpost.o.d" "$hx/scripts/mod/"
+    cp "$lr/scripts/mod/modpost.c" "$lr/scripts/mod/modpost.h" "$lres/scripts/mod/elfconfig.h" "$hx/scripts/mod/"
+    cp -R "$lr/include" "$hx/"
+    cp "$lr/vmlinux.o" "$lr/cpio.list" "$hx/"
+    (
+        cd "$hx" &&
+        "$repo_root/$kref/scripts/basic/fixdep" scripts/mod/.modpost.o.d scripts/mod/modpost.o "gcc x" > modpost.o.cmd &&
+        "$repo_root/$kref/usr/gen_init_cpio" -t 0 cpio.list > cpio.out 2> cpio.err &&
+        "$repo_root/$kref/scripts/mod/modpost" -o Module.symvers -E vmlinux.o > modpost.out 2> modpost.err
+    )
+    [ "$(lrc run-fixdep)" = 0 ] && cmp -s "$hx/modpost.o.cmd" "$lres/modpost.o.cmd"
+    report $? "fixdep: stone の上で組んだ fixdep の .cmd がホストの gcc で組んだものと同じ"
+    [ "$(lrc elfconfig)" = 0 ] &&
+        diff "$kref/scripts/mod/elfconfig.h" "$lres/scripts/mod/elfconfig.h" | grep '^[<>]' > "$out/hcc/elfconfig.diff"
+    [ "$(cat "$out/hcc/elfconfig.diff")" = '< #define HOST_ELFCLASS ELFCLASS64
+> #define HOST_ELFCLASS ELFCLASS32' ]
+    report $? "mk_elfconfig: elfconfig.h がホストのものと HOST_ELFCLASS (stone は ILP32) の 1 行だけ違う"
+    [ "$(lrc run-cpio)" = 0 ] && cmp -s "$hx/cpio.out" "$lres/cpio.out" && cmp -s "$hx/cpio.err" "$lres/cpio.err"
+    report $? "gen_init_cpio: 既定の一覧から作った cpio がホストの gcc で組んだものと同じ (-t 0)"
+    [ "$(lrc run-modpost)" = 0 ] && cmp -s "$hx/Module.symvers" "$lres/Module.symvers" &&
+        cmp -s "$hx/modpost.out" "$lres/modpost.out" && cmp -s "$hx/modpost.err" "$lres/modpost.err"
+    report $? "modpost: vmlinux.o の Module.symvers と診断がホストの gcc で組んだものと同じ"
+else
+    echo "skip Linux のソースか 5 の Kbuild の生成物が無い。**補助プログラムは検査していない**"
+fi
 
 summary
