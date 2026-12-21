@@ -1,5 +1,5 @@
 /// @file cc15at.sc
-/// @brief C コンパイラ 第 15 世代 その 46。cc15as との差は指示付きの初期化子・typeof・大きな整数リテラル (docs/stage019-linux.md 12 章)。
+/// @brief C コンパイラ 第 15 世代 その 46。cc15as との差は指示付きの初期化子・typeof・大きな整数リテラル・& | ^ の結果の型 (docs/stage019-linux.md 12 章)。
 ///
 /// ## 指示付きの初期化子 (C99 6.7.8)
 ///
@@ -33,6 +33,13 @@
 /// 読む。cc15as は 19 桁を超える桁を浮動小数点のために読み捨てたまま整数にも
 /// 使い，20 桁の値が 1/10 になっていた。64 bit に収まらない 10 進・16 進の
 /// 整数リテラルは 1 で拒む。
+///
+/// ## & | ^ の結果の型は通常の算術変換の型 (C89 6.3.10〜6.3.12)
+///
+/// 1 語の整数どうしの & | ^ は，どちらかが unsigned int なら unsigned int，
+/// そうでなければ int にする (eband / exor / ebor)。cc15as までは常に int と
+/// していたので，`(u & m) >> n` が算術シフトに，続く割り算・大小比較・
+/// 64 bit と浮動小数点への変換が符号つきになっていた。2 語の値は従来どおり。
 ///
 /// 以下は cc15as の註である。
 ///
@@ -5284,7 +5291,9 @@ int eband() {
       continue;
     }
     v = emit(c_bin + b_and, v, r);
-    ety = 1; elv = 0; earr = 0;
+    // 結果の型は通常の算術変換に従う。片方が符号なしなら符号なし
+    // (cc15at。cc15as までは常に int とし，後の >> や / を符号付きで行っていた)
+    ety = arith2(lt, ety); elv = 0; earr = 0;
   }
   return v;
 }
@@ -5308,7 +5317,7 @@ int exor() {
       continue;
     }
     v = emit(c_bin + b_xor, v, r);
-    ety = 1; elv = 0; earr = 0;
+    ety = arith2(lt, ety); elv = 0; earr = 0;   // 型は & と同じ扱い (cc15at)
   }
   return v;
 }
@@ -5332,7 +5341,7 @@ int ebor() {
       continue;
     }
     v = emit(c_bin + b_or, v, r);
-    ety = 1; elv = 0; earr = 0;
+    ety = arith2(lt, ety); elv = 0; earr = 0;   // 型は & と同じ扱い (cc15at)
   }
   return v;
 }

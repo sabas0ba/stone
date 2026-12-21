@@ -1,6 +1,6 @@
 # cc15at --- C コンパイラ 第 15 世代 その 46
 
-`cc15as` との差は，指示付きの初期化子と `typeof` を受けること，大きな整数リテラルを正しく読むことである (註を除く)。ソースは `stage015/cc15at.sc`。
+`cc15as` との差は，指示付きの初期化子と `typeof` を受けること，大きな整数リテラルを正しく読むこと，`&`・`|`・`^` の結果に通常の算術変換の型を付けることである (註を除く)。ソースは `stage015/cc15at.sc`。
 位置づけは [docs/stage019-linux.md](../docs/stage019-linux.md) 12 章。
 
 Linux の補助プログラム (`scripts/` の HOSTCC で組むもの) を stone の上で組むための世代である。
@@ -32,9 +32,21 @@ Linux の補助プログラム (`scripts/` の HOSTCC で組むもの) を stone
 
 10 進の整数リテラルは 2^64 - 1 (`18446744073709551615`。20 桁) まで正しく読む。`cc15as` は 19 桁を超える桁を浮動小数点のために読み捨てたまま整数にも使い，20 桁の値が 1/10 になっていた (libc29 の `stdint.h` の `UINT64_MAX` で見つかった)。64 bit に収まらない 10 進・16 進の整数リテラルは 1 で拒む。
 
-## ビルドチェーンは変わらない
+## `&`・`|`・`^` の結果の型
 
-`tmp/build/` の 258 個の `.i` を訳した `.o` は `cc15as` のものと 1 バイトも変わらない。`sh` / `ed` / `mk` を訳した `.o` は `cc10l` のものと同じである。
+32 bit の `&`・`|`・`^` の結果の型は，両辺に整数の格上げと通常の算術変換を施した型である。片方が `unsigned int` なら結果は `unsigned int` で，続く `>>`・`/`・`%`・大小比較・64 bit と浮動小数点への変換は符号なしで行う。64 bit が絡むときは `cc15as` と同じである。
+
+## ビルドチェーン
+
+`tmp/build/` の 259 個の `.i` を訳した `.o` は，256 個が `cc15as` のものと 1 バイトも変わらない。残る 3 個は `&` の結果を 64 bit か浮動小数点へ変える 1 か所ずつが符号なしの変換になる。どれも値が 31 bit に収まるか下位 32 bit だけを使うので，出力は変わらない。
+
+| `.i` | 式 | 変わる命令 |
+|---|---|---|
+| `awk1` | `(double)((rndstate >> 16) & 0x7fffu)` | `__i2d` の呼出しが `__u2d` になる |
+| `nas1` | `(unsigned long long)(v & 0xffffffffUL)` (下位 4 バイトだけを書く) | 上位の語を符号で埋める 2 命令 (`li`・`sra`) が 0 を置く 1 命令になる |
+| `rtfp` | `(unsigned long long)(f & 0x7fffff)` | 同上 |
+
+`sh` / `ed` / `mk` を訳した `.o` は `cc10l` のものと同じである。
 
 ## 測り方
 
@@ -44,6 +56,7 @@ Linux の補助プログラム (`scripts/` の HOSTCC で組むもの) を stone
 | `tests/stage015/probe/typeofx.c` | メンバの型 (file2alias の `DEF_FIELD` の形)，配列のメンバへのポインタ，`__typeof__`，`typeof (型名)`，式を評価しないこと |
 | `tests/stage015/probe/biglit.c` | 2^63 から 2^64 - 1 までの 10 進の整数リテラル，16 進・8 進の 64 bit の値 |
 | `tests/stage015/probe/biglit2.c`・`biglit3.c` | 64 bit に収まらない 10 進・16 進の整数リテラル |
+| `tests/stage015/probe/bitu.c` | `unsigned int` を含む `&`・`|`・`^` の結果への `>>`・`/`・`%`・大小比較・64 bit と浮動小数点への変換，`int` だけの形 |
 
 | | `cc15as` | `cc15at` |
 |---|---|---|
@@ -51,6 +64,7 @@ Linux の補助プログラム (`scripts/` の HOSTCC で組むもの) を stone
 | `tools/diff17.sh typeofx` | 1 で拒む | 値が一致 |
 | `tools/diff17.sh biglit` | 値が違う (20 桁が 1/10) | 値が一致 |
 | `tools/diff17.sh biglit2`・`biglit3` | 受ける | 拒む (ホストも誤りにする) |
+| `tools/diff17.sh bitu` | 値が違う | 値が一致 |
 
 ## ビルド
 
@@ -60,7 +74,7 @@ sh tools/build.sh stage015
 # cc15at0(cc15at.sc) -> cc15at    (2 段目。以降は固定点)
 ```
 
-SHA-256: bf4ed4781d374397c2880842ec48b415abba8a9003ceb32f65f23aa3f3cea66d
+SHA-256: 122daa208f1de40e49b121bbe76bf2e3c4a1a74999578ed1a5d341f26bac11f8
 
 - 対象: RV32IM，リトルエンディアン
 - ロードアドレス: 0x8000_0000 (QEMU virt, `-bios`)
