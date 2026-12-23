@@ -1,5 +1,6 @@
 #!/bin/sh
 # 補助プログラムを stone の上で上流の Makefile から組む (docs/stage019-linux.md 12.10)。
+# KB19_ALL=1 なら Kbuild 全体 (vmlinux と Image。同 12.12) を組む。
 #
 #   kb19.sh ref <木>
 #       ホストの基準。<木> に上流の木を写し，GNU make・ホストの gcc (HOSTCC)・
@@ -12,6 +13,10 @@
 #       <作業>/root を作って stone の OS (kernel32) で回し，<作業>/res に取り出す
 #   kb19.sh cmp <木> <取り出した木>
 #       基準の木と stone で組んだ木の生成物を比べる
+#
+# KB19_ALL=1 の時は目標を vmlinux と Image に，上流の元のファイルの並びを
+# stage019/kb19-all.files にし，run は像を 512 MiB (kernel32 の sfs の窓の
+# 大きさ) 取って，時間切れを 12 時間にする (既定は 4 時間)。
 #
 # 設定は allnoconfig (KCONFIG_ALLCONFIG=stage019/rv32-stone.config)，make の
 # 命令行に CONFIG_DTC= を渡す (12.1)。stone の上では上流の conf の代わりに
@@ -42,8 +47,17 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 linux="$repo_root/docs/external/linux54"
 acfg="$repo_root/stage019/rv32-stone.config"
-files=stage019/kb19-helpers.files
-goals="lib/crc32.o usr/initramfs_data.o"
+if [ "${KB19_ALL:-0}" = 1 ]; then
+    files=stage019/kb19-all.files
+    goals="vmlinux Image"
+    imgsize=536870912
+    timeout=43200
+else
+    files=stage019/kb19-helpers.files
+    goals="lib/crc32.o usr/initramfs_data.o"
+    imgsize=67108864
+    timeout=14400
+fi
 timestamp='Thu Jan  1 00:00:00 UTC 1970'
 
 die() { echo "kb19.sh: $*" >&2; exit 1; }
@@ -123,7 +137,8 @@ run() {
     mkdir -p "$w"
     install_root "$w/root" "$t"
     OS18_KERNEL=kernel32.bin OS18_MAXENT=$(($(find "$w/root" | wc -l) + 4096)) \
-        STONE_QEMU_TIMEOUT=${STONE_QEMU_TIMEOUT:-14400} \
+        OS18_IMGSIZE=$imgsize \
+        STONE_QEMU_TIMEOUT=${STONE_QEMU_TIMEOUT:-$timeout} \
         sh tools/os18.sh run "$w/root" "$w/res"
     [ -f "$w/res/kb19/status" ] || die "stone の上の台本が終わらなかった ($w/res.console)"
     cat "$w/res/kb19/status"

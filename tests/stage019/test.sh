@@ -87,6 +87,9 @@
 #  24. kernel32 が sfs の窓の空きが尽きた時に使っている領域を詰め直し，
 #      像の大きさを超える量を書いては消しても，残したファイルの中身が
 #      変わらないこと (同 12.12 節)
+#  25. stone の上で mk21・sh6・hcc・ncc が木の中に vmlinux と Image を組み，
+#      生成物の名前と中身がホストの GNU make・gcc・ncc で組んだ基準と一致する
+#      こと。数時間かかるので STAGE019_KBUILD_ALL=1 の時だけ回す (同 12.12 節)
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -753,6 +756,24 @@ if [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x tmp/npp
     report $? "補助プログラム: 生成物の名前と中身が基準と一致する (補助プログラムそのものとその記録は除く)"
 else
     echo "skip Linux のソースか conf か ncc のホスト版が無い。**補助プログラムは stone の上で検査していない**"
+fi
+
+section "Kbuild 全体: stone の上で vmlinux と Image を組み，ホストで組んだものと一致する (docs/stage019-linux.md 12.12)"
+
+# 走らせるのに数時間かかるので，STAGE019_KBUILD_ALL=1 の時だけ回す
+if [ "${STAGE019_KBUILD_ALL:-0}" != 1 ]; then
+    echo "skip STAGE019_KBUILD_ALL=1 でない。**Kbuild 全体は stone の上で検査していない**"
+elif [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x tmp/npp1/ncc ]; then
+    kt=$repo_root/$out/kb19all/tree
+    rm -rf "$out/kb19all"
+    KB19_ALL=1 sh tools/kb19.sh ref "$kt" > "$out/kb19all.ref.log" 2>&1
+    report $? "Kbuild 全体: ホストで基準を組む (vmlinux・Image まで)"
+    KB19_ALL=1 sh tools/kb19.sh run "$kt" "$repo_root/$out/kb19all/w" > "$out/kb19all.run.log" 2>&1
+    report $? "Kbuild 全体: stone の上で kconf1・allnoconfig・syncconfig・make が状態 0 で終わる"
+    KB19_ALL=1 sh tools/kb19.sh cmp "$kt" "$out/kb19all/w/res$kt" > "$out/kb19all.cmp.log" 2>&1
+    report $? "Kbuild 全体: 生成物の名前と中身 (vmlinux・Image を含む) が基準と一致する (補助プログラムそのものとその記録は除く)"
+else
+    echo "skip Linux のソースか conf か ncc のホスト版が無い。**Kbuild 全体は stone の上で検査していない**"
 fi
 
 summary
