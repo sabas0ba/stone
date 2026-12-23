@@ -9,7 +9,8 @@
 # 根を <取り出し先> へ展開する。端末の出力は <取り出し先>.console に置く。
 #
 # kernel29 は RAM 2 GiB を使い，sfs の窓は RAM ファイルの 0x6000_0000 から
-# 先にある (tools/gcc17.sh の run_cc1 と同じ)。イメージは 64 MiB 取る。
+# 先にある (tools/gcc17.sh の run_cc1 と同じ)。イメージは既定で 64 MiB 取る。
+# OS18_IMGSIZE (バイト) で変えられる。窓は 512 MiB (kernel32 の SFSSZ) まで。
 # 項目の数の上限は既定で 1024。多い根は OS18_MAXENT で広げる。
 # カーネルは OS18_KERNEL (tmp/build の下の名前。既定 kernel29.bin) で替えられる
 set -eu
@@ -18,7 +19,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 run_ram=2147483648
 run_win=1610612736
-imgsize=67108864
+imgsize=${OS18_IMGSIZE:-67108864}
 
 die() { echo "os18.sh: $*" >&2; exit 1; }
 

@@ -38,10 +38,12 @@
  *                 スタブは 3 引数までしか渡さないので，spawn と同じく独自の
  *                 番号にした
  *
- * spawn の入れ子は 16 段まで (MAXDEP。第 19 世代の S5 で 8 から広げた。
- * docs/stage019-linux.md 12.10)。Kbuild は make → sh → make → sh → 台本
- * → コンパイラの包み → ncc → npp1 と 9 段を超えて入れ子にする。深さごと
- * の表 (pidof・sbase・時間) と記述の表 (NOD = 3 * MAXDEP) も合わせて広げた。
+ * spawn の入れ子は 32 段まで (MAXDEP。第 19 世代の S5 で 8 から 16，32 へ
+ * 広げた。docs/stage019-linux.md 12.10・12.12)。Kbuild は make → sh → make
+ * → sh → 台本 → コンパイラの包み → ncc → npp1 と 9 段を超えて入れ子にし，
+ * 深いディレクトリ (drivers/video/fbdev/omap2/omapfb/displays) では make と
+ * sh が 7 段ずつ重なって 16 段を超える。深さごとの表 (pidof・sbase・時間) と
+ * 記述の表 (NOD = 3 * MAXDEP) も合わせて広げた。
  *
  * 以下は kernel31 の説明である。
  *
@@ -566,7 +568,7 @@ int urun(void);
 #define AT_REMOVEDIR 0x200
 
 #define NFD 16
-#define MAXDEP 16
+#define MAXDEP 32
 
 int tblo;                       /* 表の先頭 (sfs 内オフセット) */
 int tbln;                       /* 表の件数 */
@@ -581,34 +583,34 @@ unsigned ubrk;                  /* ユーザの break */
  * odent は sfs の項目番号，odpos は読み書き位置。spawn がつなぎ替えた
  * fd のために積み，子が終わると下ろす。1 段で積むのは 3 つまでなので，
  * 3 * MAXDEP 個で足りる (深さ 0 の fd は端末で，記述を使わない) */
-#define NOD 48
-int odent[48];
-int odpos[48];
-int odapp[48];                  /* 1 なら書くたびに終わりへ足す (追記) */
+#define NOD 96
+int odent[96];
+int odpos[96];
+int odapp[96];                  /* 1 なら書くたびに終わりへ足す (追記) */
 int odtop;                      /* 使っている記述の数 */
 /* fd 0〜2 が指す記述の番号 (-1 = UART) */
 int sfd[3];
 /* プロセスの番号 (kernel32)。pidof[d] は深さ d のプロセスの番号，
  * pidlast は最後に付けた番号 */
-int pidof[17];                   /* MAXDEP + 1 段 */
+int pidof[33];                   /* MAXDEP + 1 段 */
 int pidlast;
 
 /* spawn の入れ子。sbase[d] は深さ d の親の退避レコードの先頭 */
 int depth;
 unsigned savecur;
-unsigned sbase[16];              /* MAXDEP 段 */
+unsigned sbase[32];              /* MAXDEP 段 */
 
-/* 深さごとの時間 (ナノ秒。下位語 / 上位語)。深さは 0〜MAXDEP の 17 段。
+/* 深さごとの時間 (ナノ秒。下位語 / 上位語)。深さは 0〜MAXDEP の 33 段。
  * 退避レコードに入れないのは，**子が走っている間も親の欄は動かない**
  * から (親の欄に足すのは子が終わったときだけ) */
-unsigned tul[17];                /* utime */
-unsigned tuh[17];
-unsigned tsl[17];                /* stime */
-unsigned tsh[17];
-unsigned tcul[17];               /* cutime */
-unsigned tcuh[17];
-unsigned tcsl[17];               /* cstime */
-unsigned tcsh[17];
+unsigned tul[33];                /* utime */
+unsigned tuh[33];
+unsigned tsl[33];                /* stime */
+unsigned tsh[33];
+unsigned tcul[33];               /* cutime */
+unsigned tcuh[33];
+unsigned tcsl[33];               /* cstime */
+unsigned tcsh[33];
 unsigned tlastl;                /* 最後にトラップを出た時刻 */
 unsigned tlasth;
 unsigned tbootl;                /* 起動した時刻 (times の戻り値の起点) */
@@ -947,7 +949,7 @@ unsigned rup4(unsigned v) { return (v + 3) / 4 * 4; }
  * off + pos + n へ無条件に置いていた。そのため (1) 元の割付けより長く
  * 書き直すと隣接ファイルを壊し，(2) 末尾でない項目を伸ばすとカーソルが
  * 巻き戻って以後の新規作成が既存データに重なった (#44)。*/
-int sfsgrow(int ei, int need) {
+int sfsgrow1(int ei, int need) {
   unsigned e;
   unsigned off;
   unsigned cur;
@@ -974,6 +976,105 @@ int sfsgrow(int ei, int need) {
   st4(e + E_OFF, cur);
   st4(SFSA + 16, cur + nw);
   return 0;
+}
+
+/* ---- 詰め直し (Stage 19 S5 段 4。docs/stage019-linux.md 12.12) ----
+ *
+ * 割付けはカーソルから追記で伸ばすだけで，消した項目の領域も，引っ越した
+ * 項目の元の領域も再び使わない。Kbuild 全体は単位ごとに一時ファイル
+ * (前処理の結果・アセンブリ) を作って消すので，書いた量の合計が窓の
+ * 512 MiB を超える。そこで伸ばす先が足りないとき，使っている領域を
+ * 表の後ろへ詰め直し，カーソルを下げてからもう一度試す。
+ *
+ * 詰めるのは F_USED の項目のうち長さが 0 でないもの (消されたがまだ開いて
+ * いる F_DEL の項目も含む)。ディレクトリと空装置は長さ 0 なので動かない。
+ * 長さ 0 の項目は新しいカーソルの位置に置き直す (sfsmk と同じ)。
+ * 項目の番号も長さも変えず，開いている fd の位置もそのまま使える。
+ * 領域は互いに重ならないので，位置の小さい順に前へ写せば上書きしない。
+ *
+ * 位置の順に並べる索引の置き場は，spawn の退避領域の空き (savecur から
+ * SAVETOP まで) の上端を借りる。システムコールの中なので，ほかに使う者は
+ * いない。足りなければ詰めない (伸ばす側は ENOSPC を返す) */
+
+/* 索引の列 a[0..n) を項目の位置 (E_OFF) の小さい順に並べる (ヒープ整列) */
+void packsift(unsigned *a, int root, int n) {
+  int c;
+  unsigned t;
+  while (root * 2 + 1 < n) {
+    c = root * 2 + 1;
+    if (c + 1 < n && ld4(ent((int)a[c + 1]) + E_OFF) > ld4(ent((int)a[c]) + E_OFF))
+      c = c + 1;
+    if (ld4(ent((int)a[root]) + E_OFF) >= ld4(ent((int)a[c]) + E_OFF)) return;
+    t = a[root];
+    a[root] = a[c];
+    a[c] = t;
+    root = c;
+  }
+}
+
+void packsort(unsigned *a, int n) {
+  int i;
+  unsigned t;
+  for (i = n / 2 - 1; i >= 0; i = i - 1) packsift(a, i, n);
+  for (i = n - 1; i > 0; i = i - 1) {
+    t = a[0];
+    a[0] = a[i];
+    a[i] = t;
+    packsift(a, 0, i);
+  }
+}
+
+/* 使っている領域を表の直後から詰め直す。0 = 詰めた，-1 = 置き場が無い */
+int sfspack(void) {
+  unsigned *a;
+  unsigned e;
+  unsigned dst;
+  unsigned off;
+  unsigned w;
+  unsigned fl;
+  unsigned k;
+  int n;
+  int i;
+  if ((unsigned)tbln * 4 + 16 > SAVETOP - savecur) return -1;
+  a = (unsigned *)(SAVETOP - (unsigned)tbln * 4);
+  n = 0;
+  for (i = 1; i < tbln; i++) {
+    e = ent(i);
+    fl = ld4(e + E_FLAG);
+    if ((fl & F_USED) == 0) continue;
+    if (ld4(e + E_LEN) == 0) continue;
+    a[n] = (unsigned)i;
+    n = n + 1;
+  }
+  packsort(a, n);
+  dst = rup4((unsigned)tblo + (unsigned)tbln * ENTSZ);
+  for (i = 0; i < n; i++) {
+    e = ent((int)a[i]);
+    off = ld4(e + E_OFF);
+    w = rup4(ld4(e + E_LEN));
+    if (off != dst) {
+      for (k = 0; k < w; k = k + 4) st4(SFSA + dst + k, ld4(SFSA + off + k));
+      st4(e + E_OFF, dst);
+    }
+    dst = dst + w;
+  }
+  /* 長さ 0 の項目はカーソルに置き直す */
+  for (i = 1; i < tbln; i++) {
+    e = ent(i);
+    fl = ld4(e + E_FLAG);
+    if ((fl & F_USED) == 0) continue;
+    if (ld4(e + E_LEN) == 0) st4(e + E_OFF, dst);
+  }
+  st4(SFSA + 16, dst);
+  return 0;
+}
+
+/* 項目 ei が need バイトを持てるようにする。足りなければ詰め直して
+ * もう一度だけ試す */
+int sfsgrow(int ei, int need) {
+  if (sfsgrow1(ei, need) == 0) return 0;
+  if (sfspack() < 0) return -1;
+  return sfsgrow1(ei, need);
 }
 
 /* 項目 ei の pos へ n バイト書く。返り値は書けたバイト数か -errno */
