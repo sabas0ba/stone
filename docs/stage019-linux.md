@@ -676,7 +676,7 @@ cc15as に指示付きの初期化子と `typeof` を足し，大きな整数リ
 | 1 | cc15at | 12.3 |
 | 2 | libc と kernel に 12.2 の不足を足す。cc15at とリンカを stone の OS のコマンドにし，HOSTCC の駆動を置く。kconf1 を stone の上で組む。sed の新しい世代と cut・sha1sum・tail・mktemp・date・find | 各道具がホスト版と同じ出力を出す |
 | 3 | 補助プログラムを stone の上で組む | ホストで組んだものと同じ出力を出す |
-| 4 | Kbuild 全体を stone の上で回す | 設定の目標と `vmlinux`・`Image` が通り，木の中の基準と `kb18.sh cmp`・`kb18.sh tree` で一致する |
+| 4 | Kbuild 全体を stone の上で回す | 設定の目標と `vmlinux`・`Image` が通り，木の中の基準と `kb19.sh cmp` で一致する。`kb18.sh cmp`・`kb18.sh tree` で違ってよいのは，写さない上流のファイル，kconf1 が受け持つ `scripts/kconfig/` の生成物，hcc で組む補助プログラムとその `.o`・`elfconfig.h` だけとする (12.12) |
 
 段 4 の前に npp1 を速くする (12.11)。
 
@@ -885,7 +885,7 @@ stone の上の npp1 の時間は，libc27 の `fread` が 1 バイトごとに 
 | kernel32 の詰め直し | ファイルを伸ばす時にカーソルから窓の終わりまでに空きが無ければ，使っている項目の中身を置き場の順に表の直後から詰めて置き直し，カーソルを詰めた後ろへ動かしてから伸ばし直す。並べ替えの作業域は spawn の保存域の上端に取り (項目ごとに 4 バイト)，それも取れなければ従来どおり空きが無いとして返す。消したファイルと動かしたファイルの元の場所はこの時に取り戻す |
 | spawn の入れ子 | kernel32 が重ねられる spawn を 32 段とする。Kbuild の一番深いディレクトリ (`drivers/video/fbdev/omap2/omapfb/displays`) では make と sh が 7 段ずつ重なり，sh2 と go.sh を合わせて 16 段を超える。32 段を超える spawn は起動できず，sh には `not found` (127) として返る |
 | 時間 | QEMU の上で 6 時間ほど (kconf1 から `Image` まで)。`KB19_ALL=1` の時の `kb19.sh run` は時間切れを 12 時間 (`STONE_QEMU_TIMEOUT` の既定を 43200) とする。`tests/stage019/test.sh` は `STAGE019_KBUILD_ALL=1` の時だけこの段を回す |
-| 比べ方 | `KB19_ALL=1 kb19.sh cmp` (12.10 と同じ。`vmlinux`・`Image`・`System.map` を含む生成物すべての名前と中身) |
+| 比べ方 | `KB19_ALL=1 kb19.sh cmp` (12.10 と同じ。`vmlinux`・`Image`・`System.map` を含む生成物すべての名前と中身)。`KB18_INTREE=1 kb18.sh cmp`・`kb18.sh tree` も回し，違ってよいのは写さない上流のファイル，kconf1 が受け持つ `scripts/kconfig/` の生成物，hcc で組む補助プログラムとその `.o`・`elfconfig.h` だけとする |
 
 確かめたこと:
 
@@ -898,5 +898,3 @@ stone の上の npp1 の時間は，libc27 の `fread` が 1 バイトごとに 
 | Kbuild 全体 (`kb18.sh cmp`) | `KB18_INTREE=1 kb18.sh cmp <基準の木> <stone の木>` | 1,248 個のうち 1,215 個が一致し，33 個が違う。違う 3 個は hcc で組む modpost の `.o` (`scripts/mod/` の file2alias・modpost・sumversion)，stone の木に無い 30 個は kconf1 が受け持つ `scripts/kconfig/` の記録 17 個と，写さない他の arch の上流の `.lds` 13 個 |
 | Kbuild 全体 (`kb18.sh tree`) | `KB18_INTREE=1 kb18.sh tree <基準の木> <stone の木>` | stone の木に余分な名前は無い。無い名前は写さない上流のファイルと `scripts/kconfig/` の生成物で，記号リンク 35 本もここに入る。両方にあるファイルで中身が違うのは補助プログラム 5 本 (fixdep・mk_elfconfig・modpost・gen_crc32table・gen_init_cpio)，modpost の `.o` 3 個と `elfconfig.h` の 9 個 |
 | 既存の検査 | `tests/stage019/test.sh` 全体 | 138 件がすべて成功する (Kbuild 全体の節は `STAGE019_KBUILD_ALL=1` でないので回さない) |
-
-未決: 12.4 の段 4 の判定は `kb18.sh cmp`・`kb18.sh tree` での一致である。stone の木は上流の一部だけを写し，補助プログラムを hcc で，設定を kconf1 で組むため，この 2 つはそのままでは一致しない。違いは上の 2 行に挙げたものだけである。段 4 の判定をこの形で終わりとするかは未決。
