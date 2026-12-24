@@ -157,7 +157,8 @@ run_build() {
 # 2 つの出力を比べる (前処理器を差し替えた時の確かめ。docs/stage019-linux.md 8 章)。
 # .o・.a・.so・vmlinux・Image・設定・依存の記録 (.cmd) は一致を求める。.cmd の
 # 中の出力先の経路は置き換えてから比べる。リンカ台本は空行と行の中の空白の量を
-# 除いて比べる。組んだ時刻は run が固定するので，違いは全て説明の無いものとする
+# 除いて比べる。バイト列が同じものは置き換えずに一致とする (同じ経路に組んだ
+# 木どうし)。組んだ時刻は run が固定するので，違いは全て説明の無いものとする
 compare() {
     a=$(CDPATH='' cd -- "$1" && pwd)
     b=$(CDPATH='' cd -- "$2" && pwd)
@@ -172,10 +173,10 @@ compare() {
             bad=$((bad + 1))
             continue
         fi
+        cmp -s "$a/$f" "$b/$f" && continue
         case "$f" in
         *.lds) [ "$(squeeze < "$a/$f")" = "$(squeeze < "$b/$f")" ] && continue ;;
         *.cmd) [ "$(sed "s|$a|@|g" "$a/$f")" = "$(sed "s|$b|@|g" "$b/$f")" ] && continue ;;
-        *) cmp -s "$a/$f" "$b/$f" && continue ;;
         esac
         echo "違う: $f"
         bad=$((bad + 1))

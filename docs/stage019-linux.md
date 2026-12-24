@@ -676,7 +676,7 @@ cc15as に指示付きの初期化子と `typeof` を足し，大きな整数リ
 | 1 | cc15at | 12.3 |
 | 2 | libc と kernel に 12.2 の不足を足す。cc15at とリンカを stone の OS のコマンドにし，HOSTCC の駆動を置く。kconf1 を stone の上で組む。sed の新しい世代と cut・sha1sum・tail・mktemp・date・find | 各道具がホスト版と同じ出力を出す |
 | 3 | 補助プログラムを stone の上で組む | ホストで組んだものと同じ出力を出す |
-| 4 | Kbuild 全体を stone の上で回す | 設定の目標と `vmlinux`・`Image` が通り，木の中の基準と `kb18.sh cmp`・`kb18.sh tree` で一致する |
+| 4 | Kbuild 全体を stone の上で回す | 設定の目標と `vmlinux`・`Image` が通り，木の中の基準と `kb19.sh cmp` で一致する。`kb18.sh cmp`・`kb18.sh tree` で違ってよいのは，写さない上流のファイル，kconf1 が受け持つ `scripts/kconfig/` の生成物，hcc で組む補助プログラムとその `.o`・`elfconfig.h` だけとする (12.12) |
 
 段 4 の前に npp1 を速くする (12.11)。
 
@@ -871,3 +871,30 @@ stone の上の npp1 の時間は，libc27 の `fread` が 1 バイトごとに 
 | 既存の検査 | `tests/stage019/test.sh` | 134 件すべて成功 |
 
 未決: ncc1・nas1・nld1 (stage018。libc26 とリンク) も入力を `getc` で 1 バイトずつ読む。`init/main.o` の約 36 秒のうち前処理を除く約 26 秒がこれらの時間で，段 4 の時間を見て直すかを決める。
+
+### 12.12 Kbuild 全体を stone で組む (段 4)
+
+木の中の Kbuild を stone の上で設定から回し，`vmlinux` と `Image` まで組む。手順は段 3 (12.10) と同じで，`KB19_ALL=1` の時の `tools/kb19.sh` が受け持つ。
+
+| 項目 | 決定 |
+|---|---|
+| 目標 | `vmlinux` と `Image` |
+| 基準 | `KB19_ALL=1 kb19.sh ref <木>`。段 3 と同じ道具で目標だけを変える |
+| 写す木のファイル | `stage019/kb19-all.files` の 3,425 個 (約 26 MB)。ホスト版の mk21・sh6・bc1・sed4・ncc で木の中に同じ目標を組む様子を strace (`-f`) で追い，開いたか有ることを確かめた上流のファイルと，中を読んだディレクトリ (木の頭・`arch/riscv/configs`・`drivers/base/firmware_loader/builtin`) の直下の通常ファイルに，`stage019/kb19-helpers.files` を合わせたもの |
+| sfs の像 | 512 MiB (kernel32 の窓の大きさ。`OS18_IMGSIZE`)。組立は合わせて 2 GB ほどを書き，ファイルへは約 450 MB を書く。項目の数は root の項目に 4,096 を足す |
+| kernel32 の詰め直し | ファイルを伸ばす時にカーソルから窓の終わりまでに空きが無ければ，使っている項目の中身を置き場の順に表の直後から詰めて置き直し，カーソルを詰めた後ろへ動かしてから伸ばし直す。並べ替えの作業域は spawn の保存域の上端に取り (項目ごとに 4 バイト)，それも取れなければ従来どおり空きが無いとして返す。消したファイルと動かしたファイルの元の場所はこの時に取り戻す |
+| spawn の入れ子 | kernel32 が重ねられる spawn を 32 段とする。Kbuild の一番深いディレクトリ (`drivers/video/fbdev/omap2/omapfb/displays`) では make と sh が 7 段ずつ重なり，sh2 と go.sh を合わせて 16 段を超える。32 段を超える spawn は起動できず，sh には `not found` (127) として返る |
+| 時間 | QEMU の上で 6 時間ほど (kconf1 から `Image` まで)。`KB19_ALL=1` の時の `kb19.sh run` は時間切れを 12 時間 (`STONE_QEMU_TIMEOUT` の既定を 43200) とする。`tests/stage019/test.sh` は `STAGE019_KBUILD_ALL=1` の時だけこの段を回す |
+| 比べ方 | `KB19_ALL=1 kb19.sh cmp` (12.10 と同じ。`vmlinux`・`Image`・`System.map` を含む生成物すべての名前と中身)。`KB18_INTREE=1 kb18.sh cmp`・`kb18.sh tree` も回し，違ってよいのは写さない上流のファイル，kconf1 が受け持つ `scripts/kconfig/` の生成物，hcc で組む補助プログラムとその `.o`・`elfconfig.h` だけとする |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| 詰め直し | tests/stage019/sh/pack-stone.sh を 16 MiB の像の上の sh6 で走らせる。合わせて 80 MiB ほどを書いては消し，伸ばし続けるファイルと途中で作るファイルを残す | 残したファイルの sha1sum と取り出した中身がホストで作ったものと一致し，消したファイルは残らない |
+| spawn の入れ子 | tests/stage019/sh/nest-stone.sh で sh6 から sh6 を 30 段と 31 段重ねる (31 段では sh2 と go.sh の分を合わせて 32 段を超える) | 30 段は底まで届いてすべて 0 で戻り，31 段目は `not found` (127) を返し，残りは 0 で戻る |
+| ホスト版の道具 | 写す木のファイルを決めるための組立 (mk21・sh6・bc1・sed4・ncc のホスト版) を基準と `kb18.sh cmp` で比べる | 1,248 個がすべて一致 |
+| Kbuild 全体 | `KB19_ALL=1 kb19.sh run` で stone の上 (kernel32) に組み，`KB19_ALL=1 kb19.sh cmp` で基準と比べる | kconf1・allnoconfig・syncconfig・make が状態 0 で終わり，生成物 1,461 個の名前と中身が一致する (`vmlinux`・`Image`・`System.map` はバイト単位で一致)。除いたのは補助プログラムとその記録の 16 個 |
+| Kbuild 全体 (`kb18.sh cmp`) | `KB18_INTREE=1 kb18.sh cmp <基準の木> <stone の木>` | 1,248 個のうち 1,215 個が一致し，33 個が違う。違う 3 個は hcc で組む modpost の `.o` (`scripts/mod/` の file2alias・modpost・sumversion)，stone の木に無い 30 個は kconf1 が受け持つ `scripts/kconfig/` の記録 17 個と，写さない他の arch の上流の `.lds` 13 個 |
+| Kbuild 全体 (`kb18.sh tree`) | `KB18_INTREE=1 kb18.sh tree <基準の木> <stone の木>` | stone の木に余分な名前は無い。無い名前は写さない上流のファイルと `scripts/kconfig/` の生成物で，記号リンク 35 本もここに入る。両方にあるファイルで中身が違うのは補助プログラム 5 本 (fixdep・mk_elfconfig・modpost・gen_crc32table・gen_init_cpio)，modpost の `.o` 3 個と `elfconfig.h` の 9 個 |
+| 既存の検査 | `tests/stage019/test.sh` 全体 | 138 件がすべて成功する (Kbuild 全体の節は `STAGE019_KBUILD_ALL=1` でないので回さない) |

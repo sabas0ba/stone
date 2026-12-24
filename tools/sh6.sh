@@ -22,7 +22,7 @@ HOSTCC=${HOSTCC:-gcc}
 t=tests/stage019/sh
 scripts="c env out recipe scripts kconfig kbtools"
 # stone の上だけで走らせる台本 (期待は手で書いた。ホストと振舞いが違う所を見る)
-stone_only="ln-stone"
+stone_only="ln-stone nest-stone"
 
 die() { echo "sh6.sh: $*" >&2; exit 1; }
 

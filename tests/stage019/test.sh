@@ -84,6 +84,12 @@
 #      gen_initramfs_list.sh の date -d・firmware_loader の find -name) で
 #      dash と GNU coreutils・findutils と同じ出力を出すこと。ホスト版と stone
 #      の上の sh6 の両方で見る (13 の節。同 12.9 節)
+#  24. kernel32 が sfs の窓の空きが尽きた時に使っている領域を詰め直し，
+#      像の大きさを超える量を書いては消しても，残したファイルの中身が
+#      変わらないこと (同 12.12 節)
+#  25. stone の上で mk21・sh6・hcc・ncc が木の中に vmlinux と Image を組み，
+#      生成物の名前と中身がホストの GNU make・gcc・ncc で組んだ基準と一致する
+#      こと。数時間かかるので STAGE019_KBUILD_ALL=1 の時だけ回す (同 12.12 節)
 #
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
@@ -358,10 +364,38 @@ for n in c env out recipe scripts kconfig kbtools; do
 done
 cmp -s tests/stage019/sh/ln-stone.expect "$out/sh/ln-stone.out"
 report $? "stone: ディレクトリへ向けた ln -s は記号リンクが無いと言って状態 1 で終わる (ln-stone.sh)"
+cmp -s tests/stage019/sh/nest-stone.expect "$out/sh/nest-stone.out"
+report $? "stone: kernel32 の spawn が深さ 32 段まで入れ子になり，超えた起動は 127 で返る (nest-stone.sh。docs/stage019-linux.md 12.12)"
 # 走らせた後の根に一時ファイル (here-doc・パイプ・コマンド置換の /tmp.sh6.*) と
 # mktemp の残り (/tmp の下。kconfig.sh は消している) が無い
 [ -z "$(ls -A "$out/sh/out" | grep '^tmp\.sh6\.')" ] && [ -z "$(ls -A "$out/sh/out/tmp")" ]
 report $? "stone: sh6 が一時ファイルを残さない"
+
+section "kernel32: sfs の詰め直し (docs/stage019-linux.md 12.12 節)"
+
+# 16 MiB の像で，合わせて 80 MiB ほどを書いては消し，伸ばしては引っ越させる
+# (tests/stage019/sh/pack-stone.sh)。期待はホストで同じ中身を作って出す
+pk=$out/pack
+rm -rf "$pk"
+mkdir -p "$pk/root/bin" "$pk/exp"
+cp tmp/build/sh6 "$pk/root/bin/sh"
+cp tests/stage019/sh/pack-stone.sh "$pk/root/"
+awk 'BEGIN { for (i = 0; i < 4096; i++) printf "%07d stone sfs pack test line\n", i }' > "$pk/root/seed"
+(cd "$pk/exp" && cat ../root/seed > keep1 && cat ../root/seed ../root/seed > keep2 \
+    && for _ in $(seq 32); do cat ../root/seed; done > grow && sha1sum keep1 keep2 grow) > "$pk/expect"
+printf 'bin\nkeep1\nkeep2\ngrow\npack-stone.sh\nseed\n' | sort > "$pk/expect-ls"
+echo 'cd /' > "$pk/root/go.sh"
+echo '/bin/sh /pack-stone.sh /bin/sh' >> "$pk/root/go.sh"
+OS18_KERNEL=kernel32.bin OS18_IMGSIZE=16777216 sh tools/os18.sh run "$pk/root" "$pk/res" > "$pk/log" 2>&1
+grep -E '^[0-9a-f]{40}  ' "$pk/res.console" > "$pk/got"
+cmp -s "$pk/expect" "$pk/got"
+report $? "stone: 16 MiB の像に 80 MiB ほど書いて消しても，残したファイルの中身が変わらない"
+ok=0
+for f in keep1 keep2 grow; do cmp -s "$pk/exp/$f" "$pk/res/$f" || ok=1; done
+report $ok "stone: 取り出した根のファイルもホストで作ったものと一致する"
+(cd "$pk/res" && ls -A | grep -v -e '^go.sh$' -e '^sh2$' -e '^boot$' -e '^dev$' | sort) > "$pk/got-ls"
+cmp -s "$pk/expect-ls" "$pk/got-ls"
+report $? "stone: 消したファイル t も sh6 の一時ファイルも根に残らない"
 
 section "bc1: timeconst.bc と bc の部分集合 (docs/stage019-linux.md 11.8 節)"
 
@@ -722,6 +756,24 @@ if [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x tmp/npp
     report $? "補助プログラム: 生成物の名前と中身が基準と一致する (補助プログラムそのものとその記録は除く)"
 else
     echo "skip Linux のソースか conf か ncc のホスト版が無い。**補助プログラムは stone の上で検査していない**"
+fi
+
+section "Kbuild 全体: stone の上で vmlinux と Image を組み，ホストで組んだものと一致する (docs/stage019-linux.md 12.12)"
+
+# 走らせるのに数時間かかるので，STAGE019_KBUILD_ALL=1 の時だけ回す
+if [ "${STAGE019_KBUILD_ALL:-0}" != 1 ]; then
+    echo "skip STAGE019_KBUILD_ALL=1 でない。**Kbuild 全体は stone の上で検査していない**"
+elif [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x tmp/npp1/ncc ]; then
+    kt=$repo_root/$out/kb19all/tree
+    rm -rf "$out/kb19all"
+    KB19_ALL=1 sh tools/kb19.sh ref "$kt" > "$out/kb19all.ref.log" 2>&1
+    report $? "Kbuild 全体: ホストで基準を組む (vmlinux・Image まで)"
+    KB19_ALL=1 sh tools/kb19.sh run "$kt" "$repo_root/$out/kb19all/w" > "$out/kb19all.run.log" 2>&1
+    report $? "Kbuild 全体: stone の上で kconf1・allnoconfig・syncconfig・make が状態 0 で終わる"
+    KB19_ALL=1 sh tools/kb19.sh cmp "$kt" "$out/kb19all/w/res$kt" > "$out/kb19all.cmp.log" 2>&1
+    report $? "Kbuild 全体: 生成物の名前と中身 (vmlinux・Image を含む) が基準と一致する (補助プログラムそのものとその記録は除く)"
+else
+    echo "skip Linux のソースか conf か ncc のホスト版が無い。**Kbuild 全体は stone の上で検査していない**"
 fi
 
 summary
