@@ -91,6 +91,18 @@
 #      生成物の名前と中身がホストの GNU make・gcc・ncc で組んだ基準と一致する
 #      こと。数時間かかるので STAGE019_KBUILD_ALL=1 の時だけ回す (同 12.12 節)
 #
+# S6 (起動。同 13 章) で見るのは
+#
+#  26. stone の上の npp1・ncc1・nas1・nld1 が SBI (sbi1) と init (init1) を組み，
+#      Kbuild が stone の上で hcc で組んだ gen_init_cpio が initramfs を作り，
+#      SBI と init がホストの組立 (tools/boot18.sh build) とバイト単位で一致し，
+#      initramfs がホストの gen_init_cpio で同じ一覧から作ったものと一致する
+#      こと。補助プログラムの節 (同 12.10 節) の木を使う
+#  27. 25 で stone の上で組んだ Image を，25 の木の gen_init_cpio を使って 26 と
+#      同じく組んで比べた SBI と initramfs で QEMU virt (rv32) に起動し，init が
+#      syscall の確かめを 8 つ通して電源を切り，QEMU が終了コード 0 で止まる
+#      こと。25 と同じく STAGE019_KBUILD_ALL=1 の時だけ回す
+#
 # 2〜4 の期待は手で書いた (2 は規格の文面，3・4 はホストの gcc で一度確かめた)。
 # 比べる時は，空白の量に意味の無いもの (2) は空白を除き，空白の位置を見るもの
 # (3・4) は行の中の空白の量だけ詰める。
@@ -758,6 +770,23 @@ else
     echo "skip Linux のソースか conf か ncc のホスト版が無い。**補助プログラムは stone の上で検査していない**"
 fi
 
+section "起動の部品: stone の上で SBI・init・initramfs を組み，ホストで組んだものと一致する (docs/stage019-linux.md 13 章)"
+
+# 前の節の木を使う。gen_init_cpio はホストの木のものがホストの gcc で，stone の
+# 木のものが stone の上の hcc で組んである
+kt=$repo_root/$out/kb19/tree
+if [ -x "$kt/usr/gen_init_cpio" ] && [ -s "$out/kb19/w/res$kt/usr/gen_init_cpio" ]; then
+    rm -rf "$out/boot19"
+    sh tools/boot18.sh build "$kt" > "$out/boot18.build.log" 2>&1
+    report $? "起動の部品: ホストで SBI・init・initramfs を組む (tools/boot18.sh build)"
+    sh tools/boot19.sh build "$out/kb19/w/res$kt" "$out/boot19" > "$out/boot19.build.log" 2>&1
+    report $? "起動の部品: stone の上で npp1・ncc1・nas1・nld1 が SBI と init を組み，stone で組んだ gen_init_cpio が initramfs を作る"
+    sh tools/boot19.sh cmp "$kt" "$out/boot19" > "$out/boot19.cmp.log" 2>&1
+    report $? "起動の部品: SBI・init・initramfs がホストの組立とバイト単位で一致する"
+else
+    echo "skip 補助プログラムの節の木が無い。**起動の部品は stone の上で検査していない**"
+fi
+
 section "Kbuild 全体: stone の上で vmlinux と Image を組み，ホストで組んだものと一致する (docs/stage019-linux.md 12.12)"
 
 # 走らせるのに数時間かかるので，STAGE019_KBUILD_ALL=1 の時だけ回す
@@ -772,6 +801,15 @@ elif [ -f "$linux/Makefile" ] && [ -x tmp/kconfref/flex/src/flex ] && [ -x tmp/n
     report $? "Kbuild 全体: stone の上で kconf1・allnoconfig・syncconfig・make が状態 0 で終わる"
     KB19_ALL=1 sh tools/kb19.sh cmp "$kt" "$out/kb19all/w/res$kt" > "$out/kb19all.cmp.log" 2>&1
     report $? "Kbuild 全体: 生成物の名前と中身 (vmlinux・Image を含む) が基準と一致する (補助プログラムそのものとその記録は除く)"
+    # stone で組んだ Image を，stone で組んだ SBI と initramfs で起動する (13 章)
+    ka="$out/kb19all/w/res$kt"
+    rm -rf "$out/boot19all"
+    sh tools/boot19.sh build "$ka" "$out/boot19all" > "$out/boot19all.build.log" 2>&1
+    report $? "起動: stone の上で SBI・init・initramfs を組む (Kbuild 全体の木の gen_init_cpio)"
+    sh tools/boot19.sh cmp "$kt" "$out/boot19all" > "$out/boot19all.cmp.log" 2>&1
+    report $? "起動: SBI・init・initramfs がホストの組立とバイト単位で一致する"
+    sh tools/boot19.sh run "$ka" "$out/boot19all" > "$out/boot19all.run.log" 2>&1
+    report $? "起動: stone で組んだ Image が QEMU virt (rv32) で init まで走り，8 つの確かめを通して電源を切る"
 else
     echo "skip Linux のソースか conf か ncc のホスト版が無い。**Kbuild 全体は stone の上で検査していない**"
 fi
