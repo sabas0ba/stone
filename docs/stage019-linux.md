@@ -898,3 +898,31 @@ stone の上の npp1 の時間は，libc27 の `fread` が 1 バイトごとに 
 | Kbuild 全体 (`kb18.sh cmp`) | `KB18_INTREE=1 kb18.sh cmp <基準の木> <stone の木>` | 1,248 個のうち 1,215 個が一致し，33 個が違う。違う 3 個は hcc で組む modpost の `.o` (`scripts/mod/` の file2alias・modpost・sumversion)，stone の木に無い 30 個は kconf1 が受け持つ `scripts/kconfig/` の記録 17 個と，写さない他の arch の上流の `.lds` 13 個 |
 | Kbuild 全体 (`kb18.sh tree`) | `KB18_INTREE=1 kb18.sh tree <基準の木> <stone の木>` | stone の木に余分な名前は無い。無い名前は写さない上流のファイルと `scripts/kconfig/` の生成物で，記号リンク 35 本もここに入る。両方にあるファイルで中身が違うのは補助プログラム 5 本 (fixdep・mk_elfconfig・modpost・gen_crc32table・gen_init_cpio)，modpost の `.o` 3 個と `elfconfig.h` の 9 個 |
 | 既存の検査 | `tests/stage019/test.sh` 全体 | 138 件がすべて成功する (Kbuild 全体の節は `STAGE019_KBUILD_ALL=1` でないので回さない) |
+
+## 13. S6: stone で組んだ Linux を起動する (2026-12-25)
+
+stone の上で組んだ `Image` を，同じく stone の上で組んだ SBI・init・initramfs で QEMU virt (rv32) に起動し，initramfs の init が syscall を確かめて電源を切る所まで通す (1 章の完了条件 2)。`tools/boot19.sh` が stone の上の組立，ホストの組立との比較，起動を受け持つ。
+
+| 項目 | 決定 |
+|---|---|
+| カーネル | `KB19_ALL=1 kb19.sh run` が stone の上で組んだ `arch/riscv/boot/Image` (12.12) |
+| SBI と init | Stage 18 の sbi1 (`stage018/sbi1s.s`・`sbi1.c`) と init1 (`init1s.s`・`init1.c`・`init1.lds`) をそのまま使う。stone の上 (kernel32) で npp1 (`-E -P -undef -nostdinc -x c`。処理系の前定義を与えない)・ncc1・nas1・nld1 で組む。組み方は `tools/boot18.sh build` のホストの組立と同じで，前処理だけがホストの cpp から npp1 に替わる |
+| initramfs | stone の上の Kbuild が hcc で組んだ `usr/gen_init_cpio` で，`/dev`・`/dev/console`・`/init` の 3 項の一覧から作る。`-t 0` を与え，ディレクトリと装置の項の時刻を 0 にする (ファイルの項には init の更新時刻が入る)。`CONFIG_INITRAMFS_SOURCE` は空のままとし，`-initrd` で渡す |
+| stone の root | sh6 を `/bin/sh`，npp1・ncc1・nas1・nld1 を `/lib/ncc`，gen_init_cpio を `/bin/gen_init_cpio` に置き，ソースと一覧を `/src` に置く。出力は `/boot19` に書き，各段の終了状態を `/boot19/status` に残す |
+| 比べ方 | `boot19.sh cmp <ホストの木> <作業>`: SBI と init (`.s`・ELF) をホストの組立とバイト単位で比べる。initramfs は，ホストの木の gen_init_cpio (ホストの gcc で組んだもの) に同じ一覧と stone で組んだ init を渡して作ったものと比べる。init の更新時刻は sfs から取り出す時に戻してあるものを使う |
+| 起動の形 | `boot18.sh run` と同じ。`qemu-system-riscv32 -M virt -m 128M -smp 1 -bios <SBI> -kernel <Image> -initrd <cpio> -append "earlycon=sbi console=hvc0 rdinit=/init"`。init は syscall を 8 つ確かめて `reboot(POWER_OFF)` を呼び，SBI の shutdown が test finisher に書いて QEMU が終了コード 0 で止まる |
+| 起動の判定 | QEMU の終了コードが 0 で，console に `Linux version 5.4.302`，`Run /init as init process`，`init: ok` の 8 行，`stone sbi: shutdown` があり，`init: FAIL` が無いこと |
+| 検査 | `tests/stage019/test.sh` は補助プログラムの節 (12.10) の木で SBI・init・initramfs を組んで比べる。起動は Kbuild 全体の節と同じく `STAGE019_KBUILD_ALL=1` の時だけ回す |
+
+確かめたこと:
+
+| 何を | どう | 結果 |
+|---|---|---|
+| SBI・init・initramfs | 補助プログラムの段の木 (12.10) の gen_init_cpio で `boot19.sh build` を stone の上 (kernel32) で回し，`boot19.sh cmp` でホストの組立と比べる | 7 段がどれも状態 0。`sbi1.o.s`・`init1.o.s`・`sbi1.elf`・`init`・`initramfs.cpio` がバイト単位で一致する (`.o` も一致する。`.i` は行頭の空白だけが違う)。root の用意から取り出しまで約 6 秒 |
+| 部品だけの起動 | 上の SBI と initramfs で，ホストで組んだ基準 (`KB19_ALL=1 kb19.sh ref`) の `Image` を `boot19.sh run` で起動する | QEMU が終了コード 0 で止まり，init の 8 つの確かめが通る |
+| Kbuild 全体 | `KB19_ALL=1 kb19.sh run` で stone の上 (kernel32) に組み直し，`KB19_ALL=1 kb19.sh cmp` で基準と比べる | kconf1・allnoconfig・syncconfig・make が状態 0。生成物 1,461 個の名前と中身が一致し，`Image` はバイト単位で一致する。QEMU の上で約 4 時間 50 分 |
+| SBI・init・initramfs (Kbuild 全体の木) | 上の木の gen_init_cpio で `boot19.sh build` と `boot19.sh cmp` を回す | 7 段がどれも状態 0。5 つがホストの組立とバイト単位で一致する |
+| 起動 | 上の `Image` を，上の SBI と initramfs で `boot19.sh run` で起動する | QEMU が終了コード 0 で止まる。console に `Linux version 5.4.302 (stone@stone) (gcc version 4.6.4 (stone))`，`Run /init as init process`，init の 8 つの `init: ok`，`reboot: Power down`，`stone sbi: shutdown` が出る |
+| 既存の検査 | `tests/stage019/test.sh` 全体 | 141 件がすべて成功する (Kbuild 全体と起動の節は `STAGE019_KBUILD_ALL=1` でないので回さない) |
+
+以上で 1 章の完了条件 1・2 を満たす。
