@@ -1,0 +1,23 @@
+// <new> --- 記憶域の取得と返却 (C++98 18.4)。実体は cxxrt1/rt.c
+#ifndef _CXX_NEW
+#define _CXX_NEW
+
+#include <cstddef>
+
+namespace std
+{
+  struct nothrow_t { char c; };
+  extern const nothrow_t nothrow;
+}
+
+void *operator new (std::size_t);
+void *operator new[] (std::size_t);
+void *operator new (std::size_t, const std::nothrow_t &);
+void *operator new[] (std::size_t, const std::nothrow_t &);
+void operator delete (void *);
+void operator delete[] (void *);
+
+inline void *operator new (std::size_t, void *p) { return p; }
+inline void *operator new[] (std::size_t, void *p) { return p; }
+
+#endif

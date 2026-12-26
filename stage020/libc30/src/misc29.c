@@ -1,8 +1,7 @@
 /* misc29.c --- 第 29 世代で足した関数 (環境に依らないもの)
  *
  * Linux の補助プログラム (scripts/ の HOSTCC で組むもの) が使う関数
- * (docs/stage019-linux.md 12.2)。getopt は gen_init_cpio と modpost，
- * strndup と strsep は modpost と file2alias，vprintf は fixdep，sscanf の
+ * (docs/stage019-linux.md 12.2)。strndup と strsep は modpost と file2alias，vprintf は fixdep，sscanf の
  * 書式 (%s %o %u %c など) は gen_init_cpio が使う。
  */
 #include <stddef.h>
@@ -45,76 +44,6 @@ char *strsep(char **sp, const char *delim)
     }
     *sp = NULL;
     return s;
-}
-
-/* getopt (POSIX)。optstring の文字の後の ':' は引数を取る印。
- *
- *   - 選択肢でない引数 ("-" だけのもの，"-" で始まらないもの) か "--" で
- *     止まる (並べ替えはしない)。"--" は読み飛ばす
- *   - 知らない文字と引数の無い選択肢は '?' を返す。optstring が ':' で
- *     始まれば引数の無い選択肢は ':' を返し，どちらも標準エラーに書かない
- *   - 引数は同じ語の残り ("-ofile") か次の語 ("-o file") */
-char *optarg;
-int optind = 1;
-int opterr = 1;
-int optopt;
-static int optpos = 1;
-
-int getopt(int argc, char **argv, const char *optstring)
-{
-    char *a;
-    char *o;
-    int c;
-    int quiet = optstring[0] == ':';
-    optarg = NULL;
-    if (optind >= argc)
-        return -1;
-    a = argv[optind];
-    if (optpos == 1) {
-        if (a[0] != '-' || a[1] == '\0')
-            return -1;
-        if (a[1] == '-' && a[2] == '\0') {
-            optind++;
-            return -1;
-        }
-    }
-    c = a[optpos];
-    optopt = c;
-    o = c == ':' ? NULL : strchr(optstring, c);
-    if (o == NULL) {
-        if (opterr && !quiet)
-            fprintf(stderr, "%s: illegal option -- %c\n", argv[0], c);
-        if (a[++optpos] == '\0') {
-            optind++;
-            optpos = 1;
-        }
-        return '?';
-    }
-    if (o[1] != ':') {
-        if (a[++optpos] == '\0') {
-            optind++;
-            optpos = 1;
-        }
-        return c;
-    }
-    if (a[optpos + 1] != '\0') {
-        optarg = a + optpos + 1;
-        optind++;
-        optpos = 1;
-        return c;
-    }
-    optind++;
-    optpos = 1;
-    if (optind >= argc) {
-        if (quiet)
-            return ':';
-        if (opterr)
-            fprintf(stderr, "%s: option requires an argument -- %c\n",
-                    argv[0], c);
-        return '?';
-    }
-    optarg = argv[optind++];
-    return c;
 }
 
 /* perror (C89 7.9.10.4)。s が空でなければ "s: " を前に付ける */

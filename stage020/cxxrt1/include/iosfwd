@@ -1,0 +1,14 @@
+// <iosfwd> --- 流れの型の宣言だけ (C++98 27.2 の部分集合)
+//
+// gmp.h が演算子の宣言に使う。流れの実体は持たない。
+#ifndef _CXX_IOSFWD
+#define _CXX_IOSFWD
+
+namespace std
+{
+  class istream;
+  class ostream;
+  class string;
+}
+
+#endif

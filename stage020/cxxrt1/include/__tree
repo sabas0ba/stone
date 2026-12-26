@@ -1,0 +1,304 @@
+// <__tree> --- map と set の土台。鍵の順に並ぶ AVL 木
+//
+// 節は木の子のほかに，順に並べた双方向のリストの前後を持つ。反復子は
+// リストだけを辿るので，木の形が変わっても有効なままである。
+#ifndef _CXX_TREE
+#define _CXX_TREE
+
+#include <cstddef>
+#include <iterator>
+#include <utility>
+
+namespace std
+{
+  template <class T>
+  struct less
+  {
+    bool operator() (const T &a, const T &b) const { return a < b; }
+  };
+
+  struct __tree_link
+  {
+    __tree_link *next;
+    __tree_link *prev;
+  };
+
+  template <class V>
+  struct __tree_node : public __tree_link
+  {
+    __tree_node *l;
+    __tree_node *r;
+    int h;
+    V value;
+    __tree_node (const V &v) : l (0), r (0), h (1), value (v) {}
+  };
+
+  template <class V, class R, class P>
+  struct __tree_iterator
+  {
+    typedef bidirectional_iterator_tag iterator_category;
+    typedef V value_type;
+    typedef ptrdiff_t difference_type;
+    typedef P pointer;
+    typedef R reference;
+    typedef __tree_iterator<V, V &, V *> iterator;
+
+    __tree_link *m_p;
+
+    __tree_iterator () : m_p (0) {}
+    explicit __tree_iterator (__tree_link *p) : m_p (p) {}
+    __tree_iterator (const iterator &o) : m_p (o.m_p) {}
+
+    R operator* () const { return static_cast<__tree_node<V> *> (m_p)->value; }
+    P operator-> () const { return &static_cast<__tree_node<V> *> (m_p)->value; }
+    __tree_iterator &
+    operator++ ()
+    {
+      m_p = m_p->next;
+      return *this;
+    }
+    __tree_iterator
+    operator++ (int)
+    {
+      __tree_iterator t (*this);
+      m_p = m_p->next;
+      return t;
+    }
+    __tree_iterator &
+    operator-- ()
+    {
+      m_p = m_p->prev;
+      return *this;
+    }
+    bool operator== (const __tree_iterator &o) const { return m_p == o.m_p; }
+    bool operator!= (const __tree_iterator &o) const { return m_p != o.m_p; }
+  };
+
+  // K: 鍵，V: 節に置く値，X: 値から鍵を取り出す関数，C: 鍵の順序
+  template <class K, class V, class X, class C>
+  class __tree
+  {
+  public:
+    typedef __tree_iterator<V, V &, V *> iterator;
+    typedef __tree_iterator<V, const V &, const V *> const_iterator;
+    typedef size_t size_type;
+    typedef __tree_node<V> node;
+
+    __tree () { init (); }
+    __tree (const __tree &o)
+    {
+      init ();
+      append (o);
+    }
+    ~__tree () { clear (); }
+
+    __tree &
+    operator= (const __tree &o)
+    {
+      if (this != &o)
+	{
+	  clear ();
+	  append (o);
+	}
+      return *this;
+    }
+
+    iterator begin () { return iterator (m_h.next); }
+    const_iterator begin () const { return const_iterator (m_h.next); }
+    iterator end () { return iterator (&m_h); }
+    const_iterator
+    end () const
+    {
+      return const_iterator (const_cast<__tree_link *> (&m_h));
+    }
+    size_type size () const { return m_n; }
+    bool empty () const { return m_n == 0; }
+
+    iterator
+    find (const K &k)
+    {
+      node *n = lookup (k);
+      return n ? iterator (n) : end ();
+    }
+    const_iterator
+    find (const K &k) const
+    {
+      node *n = lookup (k);
+      return n ? const_iterator (n) : end ();
+    }
+    size_type count (const K &k) const { return lookup (k) != 0; }
+
+    pair<iterator, bool>
+    insert (const V &v)
+    {
+      node *n = lookup (X () (v));
+      if (n)
+	return pair<iterator, bool> (iterator (n), false);
+      n = new node (v);
+      m_root = put (m_root, n, &m_h);
+      m_n++;
+      return pair<iterator, bool> (iterator (n), true);
+    }
+
+    size_type
+    erase (const K &k)
+    {
+      node *n = lookup (k);
+      if (!n)
+	return 0;
+      m_root = take (m_root, n);
+      n->prev->next = n->next;
+      n->next->prev = n->prev;
+      delete n;
+      m_n--;
+      return 1;
+    }
+    void erase (iterator p) { erase (X () (*p)); }
+
+    void
+    clear ()
+    {
+      __tree_link *p = m_h.next;
+      while (p != &m_h)
+	{
+	  __tree_link *q = p->next;
+	  delete static_cast<node *> (p);
+	  p = q;
+	}
+      init ();
+    }
+
+  private:
+    __tree_link m_h;		// リストの環の頭。値を持たない
+    node *m_root;
+    size_type m_n;
+
+    void
+    init ()
+    {
+      m_h.next = m_h.prev = &m_h;
+      m_root = 0;
+      m_n = 0;
+    }
+
+    void
+    append (const __tree &o)
+    {
+      for (const_iterator i = o.begin (); i != o.end (); ++i)
+	insert (*i);
+    }
+
+    static bool before (const K &a, const K &b) { return C () (a, b); }
+    static const K &key (node *n) { return X () (n->value); }
+
+    node *
+    lookup (const K &k) const
+    {
+      node *n = m_root;
+      while (n)
+	{
+	  if (before (k, key (n)))
+	    n = n->l;
+	  else if (before (key (n), k))
+	    n = n->r;
+	  else
+	    return n;
+	}
+      return 0;
+    }
+
+    static int height (node *n) { return n ? n->h : 0; }
+
+    static node *
+    fix (node *n)
+    {
+      int a = height (n->l), b = height (n->r);
+      n->h = (a > b ? a : b) + 1;
+      return n;
+    }
+
+    static node *
+    right (node *n)
+    {
+      node *t = n->l;
+      n->l = t->r;
+      t->r = fix (n);
+      return fix (t);
+    }
+
+    static node *
+    left (node *n)
+    {
+      node *t = n->r;
+      n->r = t->l;
+      t->l = fix (n);
+      return fix (t);
+    }
+
+    static node *
+    balance (node *n)
+    {
+      int d = height (n->l) - height (n->r);
+      if (d > 1)
+	{
+	  if (height (n->l->l) < height (n->l->r))
+	    n->l = left (n->l);
+	  return right (n);
+	}
+      if (d < -1)
+	{
+	  if (height (n->r->r) < height (n->r->l))
+	    n->r = right (n->r);
+	  return left (n);
+	}
+      return fix (n);
+    }
+
+    // 木 t に x を入れる。next は t のどの節よりも後に来る最初の節
+    static node *
+    put (node *t, node *x, __tree_link *next)
+    {
+      if (!t)
+	{
+	  x->next = next;
+	  x->prev = next->prev;
+	  next->prev->next = x;
+	  next->prev = x;
+	  return x;
+	}
+      if (before (key (x), key (t)))
+	t->l = put (t->l, x, t);
+      else
+	t->r = put (t->r, x, next);
+      return balance (t);
+    }
+
+    // 木 t から節 x を外す (リストはそのまま)
+    static node *
+    take (node *t, node *x)
+    {
+      if (t == x)
+	{
+	  if (!t->l)
+	    return t->r;
+	  if (!t->r)
+	    return t->l;
+	  // 右の木の最初の節を，x の場所に上げる
+	  node *m = t->r;
+	  while (m->l)
+	    m = m->l;
+	  node *r = take (t->r, m);
+	  m->l = t->l;
+	  m->r = r;
+	  return balance (m);
+	}
+      if (before (key (x), key (t)))
+	t->l = take (t->l, x);
+      else
+	t->r = take (t->r, x);
+      return balance (t);
+    }
+  };
+}
+
+#endif

@@ -1,12 +1,13 @@
 #!/bin/sh
 # ncc2 の試験の駆動 (docs/stage020-cxx.md 5 章)。
 #
-#   ncc20.sh host                    ncc2・nas1・nld1 をホストの cc で組む (tmp/ncc2/host/)
+#   ncc20.sh host                    ncc2・nas1・nld1・nar1 をホストの cc で組む (tmp/ncc2/host/)
 #   ncc20.sh sf [<組の数>]           sf1.h と sfdec1.h をホストの FPU・strtod と突き合わせる
 #   ncc20.sh expect [<test.c>...]    ホストの gcc で試験を組んで走らせ，期待 (.expect) を作る
 #   ncc20.sh check [<test.c>...]     ホスト版で組み，QEMU で走らせて .expect と比べる
 #                                    (既定は tests/stage020/c/*.c と tests/stage018/c/*.c)
-#   ncc20.sh lib <出力>              ホスト版の道具で libc30 と libsf1 を .o に組む
+#   ncc20.sh lib <出力>              ホスト版の道具で libc30・libsf1・cxxrt1 を組み，書庫
+#                                    <出力>/libc30.a にする
 #   ncc20.sh app <libの出力> <出力> <file.c>...
 #                                    C を stone の OS の実行形式に組む (ホスト版の道具)
 #   ncc20.sh os <libの出力> [<test.c>...]
@@ -34,10 +35,10 @@ die() { echo "ncc20.sh: $*" >&2; exit 1; }
 build_host() {
     mkdir -p "$h"
     # shellcheck disable=SC2086
-    for p in stage018/nas1 stage018/nld1 stage018/ncc1 stage020/ncc2; do
+    for p in stage018/nas1 stage018/nld1 stage018/nar1 stage018/ncc1 stage020/ncc2; do
         "$HOSTCC" $cflags -o "$h/${p#*/}" "$p.c" || die "組めない: $p.c"
     done
-    echo "built $h/{nas1,nld1,ncc1,ncc2}" >&2
+    echo "built $h/{nas1,nld1,nar1,ncc1,ncc2}" >&2
 }
 
 sf() {
@@ -80,7 +81,7 @@ runtime() {
     "$h/nas1" -o "$d/start.o" tests/stage018/rt/start.s
     "$h/ncc2" -o "$d/libc.s" tests/stage018/rt/libc.c
     "$h/nas1" -o "$d/libc.o" "$d/libc.s"
-    "$HOSTCC" -E -undef -nostdinc -Istage020 -o "$d/libsf1.i" stage020/libsf1.c
+    "$HOSTCC" -E -std=gnu89 -undef -nostdinc -Istage020 -o "$d/libsf1.i" stage020/libsf1.c
     "$h/ncc2" -o "$d/libsf1.s" "$d/libsf1.i"
     "$h/nas1" -o "$d/libsf1.o" "$d/libsf1.s"
 }
@@ -111,13 +112,14 @@ check1() {
 
 # libc30 の部品。src/morecore は OS の無い実行側のもので，ここでは使わない
 libc_srcs() {
-    ls stage020/libsf1.c stage020/libc30/src/*.c stage020/libc30/posix/*.c \
+    ls stage020/libsf1.c stage020/cxxrt1/rt.c stage020/libc30/src/*.c stage020/libc30/posix/*.c \
         stage020/libc30/src/*.s stage020/libc30/posix/*.s | grep -v 'src/morecore'
 }
 
 # <file.c> を <file.o> に。前処理はホストの cpp に，見出しは libc30 だけを見せる
 cc1() {
-    "$HOSTCC" -E -undef -nostdinc -Istage020 -Istage020/libc30/include -o "${2%.o}.i" "$1" \
+    "$HOSTCC" -E -std=gnu89 -undef -nostdinc -include stage020/predef-ncc2.h \
+        -Istage020 -Istage020/libc30/include -o "${2%.o}.i" "$1" \
         && "$h/ncc2" -o "${2%.o}.s" "${2%.o}.i" && "$h/nas1" -o "$2" "${2%.o}.s"
 }
 
@@ -131,7 +133,9 @@ lib() {
         *) cc1 "$f" "${o%.c}.o" ;;
         esac || die "組めない: $f"
     done
-    echo "built $(ls "$1"/*.o | wc -l) objects in $1" >&2
+    rm -f "$1/libc30.a"
+    "$h/nar1" rcs "$1/libc30.a" "$1"/*.o || die "書庫にできない: $1/libc30.a"
+    echo "built $1/libc30.a ($(ls "$1"/*.o | wc -l) objects)" >&2
 }
 
 app() {
@@ -144,7 +148,7 @@ app() {
         objs="$objs $o"
     done
     # shellcheck disable=SC2086
-    "$h/nld1" -T stage020/app30.lds -o "$out" "$l"/*.o $objs || die "結合できない: $out"
+    "$h/nld1" -T stage020/app30.lds -o "$out" "$l/libc30_posix_crt0_s.o" $objs "$l/libc30.a" || die "結合できない: $out"
 }
 
 os() {

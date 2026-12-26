@@ -1,0 +1,147 @@
+// <algorithm> --- GCC 7 が使う算法 (C++98 25 の部分集合)
+//
+// sort は stable_sort と同じ併合で並べる。比べて等しい要素の並びは規格が
+// 決めないので，どの処理系で組んでも同じ結果になる安定な方に揃える。
+#ifndef _CXX_ALGORITHM
+#define _CXX_ALGORITHM
+
+#include <utility>
+#include <iterator>
+#include <new>
+
+namespace std
+{
+  template <class T>
+  inline const T &
+  min (const T &a, const T &b)
+  {
+    return b < a ? b : a;
+  }
+
+  template <class T>
+  inline const T &
+  max (const T &a, const T &b)
+  {
+    return a < b ? b : a;
+  }
+
+  template <class I, class T>
+  inline I
+  find (I first, I last, const T &v)
+  {
+    while (first != last && !(*first == v))
+      ++first;
+    return first;
+  }
+
+  template <class I, class O>
+  inline O
+  copy (I first, I last, O out)
+  {
+    for (; first != last; ++first, ++out)
+      *out = *first;
+    return out;
+  }
+
+  template <class I>
+  inline void
+  reverse (I first, I last)
+  {
+    while (first != last && first != --last)
+      {
+	swap (*first, *last);
+	++first;
+      }
+  }
+
+  template <class I1, class I2, class O>
+  O
+  set_union (I1 f1, I1 l1, I2 f2, I2 l2, O out)
+  {
+    while (f1 != l1 && f2 != l2)
+      {
+	if (*f1 < *f2)
+	  {
+	    *out = *f1;
+	    ++f1;
+	  }
+	else if (*f2 < *f1)
+	  {
+	    *out = *f2;
+	    ++f2;
+	  }
+	else
+	  {
+	    *out = *f1;
+	    ++f1;
+	    ++f2;
+	  }
+	++out;
+      }
+    return copy (f2, l2, copy (f1, l1, out));
+  }
+
+  struct __less
+  {
+    template <class T>
+    bool operator() (const T &a, const T &b) const { return a < b; }
+  };
+
+  // [first, first + n) を安定に並べる。tmp は n 個ぶんの作業域
+  template <class I, class T, class C>
+  void
+  __merge_sort (I first, ptrdiff_t n, T *tmp, C less)
+  {
+    if (n < 2)
+      return;
+    ptrdiff_t h = n / 2, i = 0, j = h, k;
+    __merge_sort (first, h, tmp, less);
+    __merge_sort (first + h, n - h, tmp, less);
+    for (k = 0; k < n; k++)
+      {
+	// 等しければ前の半分から取る
+	if (j == n || (i < h && !less (first[j], first[i])))
+	  tmp[k] = first[i++];
+	else
+	  tmp[k] = first[j++];
+      }
+    for (k = 0; k < n; k++)
+      first[k] = tmp[k];
+  }
+
+  template <class I, class C>
+  void
+  stable_sort (I first, I last, C less)
+  {
+    typedef typename iterator_traits<I>::value_type T;
+    ptrdiff_t n = last - first;
+    if (n < 2)
+      return;
+    T *tmp = new T[n];
+    __merge_sort (first, n, tmp, less);
+    delete[] tmp;
+  }
+
+  template <class I>
+  inline void
+  stable_sort (I first, I last)
+  {
+    stable_sort (first, last, __less ());
+  }
+
+  template <class I, class C>
+  inline void
+  sort (I first, I last, C less)
+  {
+    stable_sort (first, last, less);
+  }
+
+  template <class I>
+  inline void
+  sort (I first, I last)
+  {
+    stable_sort (first, last, __less ());
+  }
+}
+
+#endif
