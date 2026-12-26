@@ -22,6 +22,10 @@
 - `std::sort` と `std::set_union` (genrecog)，`std::vector` と `std::find` (gcov)，`std::advance` と `std::distance` (cc1plus)
 - `operator|=` の非メンバの定義 (駆動の側の 1 箇所)
 
+### 1.1 処理系の作り
+
+`ncc1` ([stage018-ncc.md](stage018-ncc.md)) の構文木・型・コード生成を引き継いだ新しい世代に C++ を足す。C++ を C に直す前段は作らない。解体子の呼出しと一時オブジェクトの寿命を構文木の上で扱え，診断の行番号も保てるためである。`ncc1` に無い浮動小数点のコード生成もこの世代で足す。`stage018/ncc1.c` は凍結したまま変えない。
+
 ## 2. 受ける C++ の範囲
 
 括弧の中は，その形が書かれた違う場所の数である。全部の表は [gcc7-features.txt](../tests/stage017/expected/gcc7-features.txt)。
@@ -101,8 +105,7 @@ C++ の header として `<new>`・`<utility>`・`<algorithm>`・`<string>`・`<
 
 ## 6. 未決事項
 
-1. **C++ の処理系をどこに作るか。** 候補は，`ncc1` (stage018) の構文木・型・コード生成を引き継いだ新しい世代に C++ を足す案と，C++ を C に直す前段を新しく書いて `ncc1` に渡す案である。前者を推す。解体子の呼出しと一時オブジェクトの寿命は構文木の上で扱うのが素直で，診断の行番号も保てる。どちらでも，`ncc1` に無い浮動小数点のコード生成が要る
-2. **C++ の処理系を書く言語。** `ncc1` と同じ C89 と，自分自身を訳せる C++ の部分集合のどちらにするか。前者なら既存の処理系でそのまま組める
-3. **ILP32 での数え直し。** 測定は x86-64 の host で行った。`HOST_WIDE_INT` は host で `long`，RV32 で `long long` になり，多重定義と特殊化の選ばれ方が変わりうる。自分の header と libc で configure し直した後に，同じ道具で数え直す
-4. **libc の不足。** 外部の記号の一覧は [gcc7-libc.txt](../tests/stage017/expected/gcc7-libc.txt) にあるが，host の configure の答に依る。stone の libc で configure した時に残るものを，GCC 4.7.4 と同じ方法 ([stage017-gcc.md](stage017-gcc.md) 8.15) で決める
-5. **着手の順序。** cc1 に要る単位から始めるか，先に走らせる必要がある生成器 (56 単位) から始めるか
+1. **C++ の処理系を書く言語。** `ncc1` と同じ C89 と，自分自身を訳せる C++ の部分集合のどちらにするか。前者なら既存の処理系でそのまま組める
+2. **ILP32 での数え直し。** 測定は x86-64 の host で行った。`HOST_WIDE_INT` は host で `long`，RV32 で `long long` になり，多重定義と特殊化の選ばれ方が変わりうる。自分の header と libc で configure し直した後に，同じ道具で数え直す
+3. **libc の不足。** 外部の記号の一覧は [gcc7-libc.txt](../tests/stage017/expected/gcc7-libc.txt) にあるが，host の configure の答に依る。stone の libc で configure した時に残るものを，GCC 4.7.4 と同じ方法 ([stage017-gcc.md](stage017-gcc.md) 8.15) で決める
+4. **着手の順序。** cc1 に要る単位から始めるか，先に走らせる必要がある生成器 (56 単位) から始めるか
