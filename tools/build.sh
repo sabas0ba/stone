@@ -177,13 +177,13 @@ for f in "$repo_root"/tools/build/stage*.sh; do
     . "$f"
 done
 
-stages="stage002 stage003 stage004 stage005 stage006 stage007 stage008 stage009 stage010 stage011 stage012 stage013 stage014 stage015 stage016 stage017 stage018 stage019"
+stages="stage002 stage003 stage004 stage005 stage006 stage007 stage008 stage009 stage010 stage011 stage012 stage013 stage014 stage015 stage016 stage017 stage018 stage019 stage020"
 target=${1:-all}
-[ "$target" = all ] && target=stage019
+[ "$target" = all ] && target=stage020
 case " $stages " in
 *" $target "*) ;;
 *)
-    echo "usage: build.sh [stage002|...|stage018|stage019|all]" >&2
+    echo "usage: build.sh [stage002|...|stage018|stage019|stage020|all]" >&2
     exit 2
     ;;
 esac
@@ -201,7 +201,8 @@ done
 # 途中の Stage までの指定は従来どおり順に作る
 if [ "$target" != stage014 ] && [ "$target" != stage015 ] \
     && [ "$target" != stage016 ] && [ "$target" != stage017 ] \
-    && [ "$target" != stage018 ] && [ "$target" != stage019 ]; then
+    && [ "$target" != stage018 ] && [ "$target" != stage019 ] \
+    && [ "$target" != stage020 ]; then
     for s in stage011 stage012 stage013; do
         "do_$s"
         [ "$s" = "$target" ] && break
@@ -215,7 +216,10 @@ do_stage013 & lane2=$!
 # stage017 は stage016 の libc18 を使うのでさらにその後ろ。
 # stage018 は stage017 の cc15as / pp / libc26 で nas1 を組むのでその後ろ
 # stage019 は stage018 と同じ道具で組む。stage018 のスタンプを入力に持つのでその後ろ
-if [ "$target" = stage019 ]; then
+# stage020 は stage019 の libc29 で ncc2 を組むのでその後ろ
+if [ "$target" = stage020 ]; then
+    ( do_stage014 && do_stage015 && do_stage016 && do_stage017 && do_stage018 && do_stage019 && do_stage020 ) & lane3=$!
+elif [ "$target" = stage019 ]; then
     ( do_stage014 && do_stage015 && do_stage016 && do_stage017 && do_stage018 && do_stage019 ) & lane3=$!
 elif [ "$target" = stage018 ]; then
     ( do_stage014 && do_stage015 && do_stage016 && do_stage017 && do_stage018 ) & lane3=$!
