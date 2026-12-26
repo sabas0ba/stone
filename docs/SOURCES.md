@@ -19,6 +19,7 @@
 | zlib | zlib 1.3.1 (候補) | https://www.zlib.net/fossils/zlib-1.3.1.tar.gz | 9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23 |
 | tcc | Tiny C Compiler (Stage 15 の対象)。開発 branch mob を commit で固定 | https://github.com/TinyCC/tinycc | commit 2ba12e83b3599ca8f5d50c179fe5138fe956f0c9 |
 | gcc47 | GCC 4.7.4 (Stage 17 の測定対象) | https://ftp.gnu.org/gnu/gcc/gcc-4.7.4/gcc-4.7.4.tar.bz2 | 92e61c6dc3a0a449e62d72a38185fda550168a86702dea07125ebd3ec3996282 |
+| gcc7 | GCC 7.5.0 (Stage 17 の案 A の対象) | https://ftp.gnu.org/gnu/gcc/gcc-7.5.0/gcc-7.5.0.tar.gz | 4f518f18cfb694ad7975064e99e200fe98af13603b47e67e801ba9580e50a07f |
 | gmp | GMP 6.3.0 (GCC の前提。gcc/ の単位が `gmp.h` を読む) | https://ftp.gnu.org/gnu/gmp/gmp-6.3.0.tar.bz2 | ac28211a7cfb609bae2e2c8d6058d66c8fe96434f740cf6fe2e47b000d1c20cb |
 | mpfr | MPFR 3.1.6 (GCC の前提。`real.h` が `mpfr.h` を読む) | https://ftp.gnu.org/gnu/mpfr/mpfr-3.1.6.tar.bz2 | cf4f4b2d80abb79e820e78c8077b6725bbbb4e8f41896783c899087be0e94068 |
 | mpc | MPC 1.0.3 (GCC の前提) | https://ftp.gnu.org/gnu/mpc/mpc-1.0.3.tar.gz | 617decc6ea09889fb08ede330917a00b16809b8db88c29c31bfbb49cbf88ecc3 |
@@ -38,6 +39,17 @@ gmp・mpfr・mpc は 2026-09-24 に取得し、GNU の配布元が置く署名 (
 - 指定版には既知の脆弱性がある。GMP 6.2.1 以前の CVE-2021-43618 (`mpz_inp_raw` の整数オーバーフロー) と、MPFR 3.1.2-p11 より前の CVE-2014-9474 (`mpfr_strtofr` のバッファオーバーフロー)。GCC を stone でビルドする段階ではこれらも stone でコンパイルする対象になるので、修正済みの版を採った
 
 GCC 4.7.4 の要求は「GMP 4.3.2・MPFR 2.4.2・MPC 0.8.1 **以降**」であり、採った版はその範囲に入る。GNU MPC (libmpc) について既知の CVE は見つからなかった。
+
+**GCC 7.5.0** は 2026-12-26 に取得し、GNU の配布元の署名 (`.sig`) を GNU keyring で `gpgv` により検証したうえで SHA-256 を固定した。署名者は Richard Guenther (fingerprint 7F74 F97C 1034 68EE 5D75 0B58 3AB0 0996 FC26 A641) である。GMP・MPFR・MPC は上の版をそのまま使う (同じ日に取り直して署名を検証し、SHA-256 が記録と一致した)。GCC 7.5.0 の `contrib/download_prerequisites` の指定は GMP 6.1.0・MPFR 3.1.4・MPC 1.0.3 で、採った版はそれ以降である。
+
+GCC 7.5.0 について確かめた既知の脆弱性は次のとおりである。GCC 7 系は保守が終了しており、7.5.0 が最終版なので、今後見つかるものは上流では修正されない。GCC に読ませるのは我々が選んだソースだけとし、信頼できない入力を渡さない。OSV と NVD はこの作業環境から照会していない。
+
+| CVE | 内容 | 7.5.0 |
+|---|---|---|
+| CVE-2018-12886 | ARM の stack protector の番地の漏れ | 該当する版だが、対象の RISC-V では使わない |
+| CVE-2023-4039 | AArch64 の stack protector の抜け | 同上 |
+| CVE-2019-15847 | POWER9 の `__builtin_darn` の統合 | 修正済み (`rs6000.md` の `darn` が `unspec_volatile`) |
+| CVE-2022-27943 | libiberty の Rust の名前の復元の再帰 | 該当する関数 (`demangle_const`) が無い |
 
 **tcc だけは書庫ではなく git で取る。** savannah の配布ファイルは要求ごとに
 別のミラーへ転送し，転送先が一定しないため取得元を固定できない。git なら

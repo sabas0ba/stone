@@ -1,0 +1,20 @@
+# source=gcc-7.5.0 target=riscv32-unknown-elf languages=c,c++ (tools/gcc7.sh)
+# host=g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+# reader=Ubuntu clang version 18.1.3 (1ubuntu1) -std=gnu++98
+# name	files
+explicit	gcc/cfgexpand.c gcc/hash-map.h gcc/hash-set.h gcc/hash-table.h gcc/pretty-print.h gcc/sbitmap.h gcc/timevar.h
+std::advance	gcc/cp/logic.cc
+std::distance	gcc/cp/logic.cc
+std::list	gcc/cp/logic.cc gcc/ipa-icf.h
+std::make_pair	gcc/auto-profile.c gcc/cfganal.c gcc/genmatch.c gcc/genpreds.c gcc/tree-ssa-coalesce.c gcc/tree-ssa-reassoc.c gcc/tree-ssa-sccvn.c gcc/tree-vrp.c
+std::map	gcc/auto-profile.c
+std::pair	gcc/auto-profile.c gcc/cfganal.h gcc/coretypes.h gcc/dwarf2asm.c gcc/genmatch.c gcc/genpreds.c gcc/genrecog.c gcc/ggc-common.c gcc/gimple-ssa-backprop.c gcc/hash-map.h gcc/ipa-icf.h gcc/mem-stats.h gcc/reorg.c gcc/rtl.h gcc/sese.h gcc/tree-call-cdce.c gcc/tree-ssa-coalesce.c gcc/tree-ssa-reassoc.c gcc/tree-ssa-sccvn.c gcc/tree-ssa-scopedtables.c gcc/tree-ssa-scopedtables.h gcc/tree-vrp.c gcc/vec.c
+std::reverse	gcc/final.c gcc/genrecog.c
+std::set	gcc/auto-profile.c
+std::set_union	gcc/genrecog.c
+std::size_t	gcc/cp/logic.cc
+std::sort	gcc/genrecog.c
+std::stable_sort	gcc/bb-reorder.c
+std::string	gcc/ipa-chkp.c
+std::swap	gcc/alias.c gcc/auto-inc-dec.c gcc/bb-reorder.c gcc/builtins.c gcc/c-family/c-common.c gcc/c/c-parser.c gcc/c/c-typeck.c gcc/cfgcleanup.c gcc/combine.c gcc/config/riscv/riscv.c gcc/cp/parser.c gcc/cp/pt.c gcc/cp/semantics.c gcc/cp/typeck.c gcc/cse.c gcc/df-core.c gcc/df-scan.c gcc/dojump.c gcc/dominance.c gcc/expmed.c gcc/expr.c gcc/fibonacci_heap.h gcc/fold-const.c gcc/genattrtab.c gcc/genmodes.c gcc/genrecog.c gcc/gimple-fold.c gcc/gimple-match-head.c gcc/ifcvt.c gcc/internal-fn.c gcc/ipa-devirt.c gcc/ira-build.c gcc/ira.c gcc/loop-iv.c gcc/lra-constraints.c gcc/lra-eliminations.c gcc/lra-lives.c gcc/lra.c gcc/lto-streamer-out.c gcc/modulo-sched.c gcc/optabs.c gcc/postreload.c gcc/reg-stack.c gcc/reload.c gcc/reload1.c gcc/sel-sched-ir.c gcc/sel-sched.c gcc/simplify-rtx.c gcc/sreal.c gcc/tree-data-ref.c gcc/tree-if-conv.c gcc/tree-loop-distribution.c gcc/tree-predcom.c gcc/tree-ssa-alias.c gcc/tree-ssa-dom.c gcc/tree-ssa-ifcombine.c gcc/tree-ssa-loop-ivopts.c gcc/tree-ssa-loop-niter.c gcc/tree-ssa-loop-split.c gcc/tree-ssa-math-opts.c gcc/tree-ssa-phiopt.c gcc/tree-ssa-reassoc.c gcc/tree-ssa-sccvn.c gcc/tree-ssa-strlen.c gcc/tree-ssa-threadedge.c gcc/tree-vect-data-refs.c gcc/tree-vect-slp.c gcc/tree-vect-stmts.c gcc/tree-vrp.c gcc/var-tracking.c gimple-match.c
+using-namespace-std	gcc/gcov.c
