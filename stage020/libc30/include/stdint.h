@@ -17,6 +17,13 @@ typedef unsigned long long uint64_t;
 typedef int intptr_t;
 typedef unsigned int uintptr_t;
 
+/* 最も広い整数 (第 30 世代) */
+typedef long long intmax_t;
+typedef unsigned long long uintmax_t;
+#define INTMAX_MIN INT64_MIN
+#define INTMAX_MAX INT64_MAX
+#define UINTMAX_MAX UINT64_MAX
+
 #define INT8_MIN (-128)
 #define INT8_MAX 127
 #define UINT8_MAX 255

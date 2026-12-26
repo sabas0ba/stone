@@ -1,0 +1,120 @@
+// <vector> --- 伸びる配列 (C++98 23.2.4 の部分集合)
+#ifndef _CXX_VECTOR
+#define _CXX_VECTOR
+
+#include <cstddef>
+#include <new>
+
+namespace std
+{
+  template <class T>
+  class vector
+  {
+  public:
+    typedef T value_type;
+    typedef T &reference;
+    typedef const T &const_reference;
+    typedef T *iterator;
+    typedef const T *const_iterator;
+    typedef size_t size_type;
+
+    vector () : m_b (0), m_n (0), m_cap (0) {}
+    vector (const vector &o) : m_b (0), m_n (0), m_cap (0) { append (o); }
+    ~vector ()
+    {
+      clear ();
+      operator delete (m_b);
+    }
+
+    vector &
+    operator= (const vector &o)
+    {
+      if (this != &o)
+	{
+	  clear ();
+	  append (o);
+	}
+      return *this;
+    }
+
+    iterator begin () { return m_b; }
+    const_iterator begin () const { return m_b; }
+    iterator end () { return m_b + m_n; }
+    const_iterator end () const { return m_b + m_n; }
+    size_type size () const { return m_n; }
+    bool empty () const { return m_n == 0; }
+    reference operator[] (size_type i) { return m_b[i]; }
+    const_reference operator[] (size_type i) const { return m_b[i]; }
+    reference front () { return m_b[0]; }
+    reference back () { return m_b[m_n - 1]; }
+
+    void
+    reserve (size_type n)
+    {
+      if (n <= m_cap)
+	return;
+      T *b = static_cast<T *> (operator new (n * sizeof (T)));
+      for (size_type i = 0; i < m_n; i++)
+	{
+	  new (static_cast<void *> (b + i)) T (m_b[i]);
+	  m_b[i].~T ();
+	}
+      operator delete (m_b);
+      m_b = b;
+      m_cap = n;
+    }
+
+    void
+    push_back (const T &v)
+    {
+      if (m_n == m_cap)
+	{
+	  // v が自分の要素でもよいように，先に写しを取る
+	  T t (v);
+	  reserve (m_cap ? m_cap * 2 : 4);
+	  new (static_cast<void *> (m_b + m_n)) T (t);
+	}
+      else
+	new (static_cast<void *> (m_b + m_n)) T (v);
+      m_n++;
+    }
+
+    void
+    pop_back ()
+    {
+      m_n--;
+      m_b[m_n].~T ();
+    }
+
+    iterator
+    erase (iterator p)
+    {
+      for (iterator i = p; i + 1 != end (); ++i)
+	*i = i[1];
+      pop_back ();
+      return p;
+    }
+
+    void
+    clear ()
+    {
+      while (m_n)
+	pop_back ();
+    }
+
+  private:
+    T *m_b;
+    size_type m_n;
+    size_type m_cap;
+
+    void
+    append (const vector &o)
+    {
+      reserve (m_n + o.m_n);
+      for (size_type i = 0; i < o.m_n; i++)
+	push_back (o.m_b[i]);
+    }
+  };
+}
+
+#endif

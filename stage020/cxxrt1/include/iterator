@@ -1,0 +1,67 @@
+// <iterator> --- 反復子の種類と advance・distance (C++98 24 の部分集合)
+#ifndef _CXX_ITERATOR
+#define _CXX_ITERATOR
+
+#include <cstddef>
+
+namespace std
+{
+  struct input_iterator_tag {};
+  struct output_iterator_tag {};
+  struct forward_iterator_tag : public input_iterator_tag {};
+  struct bidirectional_iterator_tag : public forward_iterator_tag {};
+  struct random_access_iterator_tag : public bidirectional_iterator_tag {};
+
+  template <class I>
+  struct iterator_traits
+  {
+    typedef typename I::iterator_category iterator_category;
+    typedef typename I::value_type value_type;
+    typedef typename I::difference_type difference_type;
+    typedef typename I::pointer pointer;
+    typedef typename I::reference reference;
+  };
+
+  template <class T>
+  struct iterator_traits<T *>
+  {
+    typedef random_access_iterator_tag iterator_category;
+    typedef T value_type;
+    typedef ptrdiff_t difference_type;
+    typedef T *pointer;
+    typedef T &reference;
+  };
+
+  template <class T>
+  struct iterator_traits<const T *>
+  {
+    typedef random_access_iterator_tag iterator_category;
+    typedef T value_type;
+    typedef ptrdiff_t difference_type;
+    typedef const T *pointer;
+    typedef const T &reference;
+  };
+
+  // 1 つずつ進める。使う所 (GCC 7 の cp/logic.cc) は list の反復子だけである
+  template <class I, class D>
+  inline void
+  advance (I &i, D n)
+  {
+    for (; n > 0; --n)
+      ++i;
+    for (; n < 0; ++n)
+      --i;
+  }
+
+  template <class I>
+  inline typename iterator_traits<I>::difference_type
+  distance (I first, I last)
+  {
+    typename iterator_traits<I>::difference_type n = 0;
+    for (; first != last; ++first)
+      ++n;
+    return n;
+  }
+}
+
+#endif

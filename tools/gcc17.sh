@@ -14,6 +14,8 @@
 #   gcc17.sh objects [lib]        単位を遠距離呼出しで .o にする (tmp/g17u/obj)
 #   gcc17.sh link                 cc1 を ld18 で組む (tmp/g17u/cc1)
 #   gcc17.sh run-cc1 <file> [opt...]  cc1 を kernel29 の上で走らせ，<file> を訳す
+#   gcc17.sh func-cache <置き場> <configure>  configure が調べる関数について，<置き場>/libc.funcs の
+#                                 libc の答を cache 変数で出す (tools/gen20.sh が使う)
 #   gcc17.sh host-cc1             突き合わせの基準になる cc1 を host で組む (tmp/g17u/gcc-gen/gcc/cc1)
 #   gcc17.sh cmp-cc1 <lib>/<unit> [opt...]  単位の .i を stone の OS の cc1 と host の cc1 で訳し，.s を突き合わせる
 #   gcc17.sh cmp-all <lib...> -- [opt...]   ライブラリの全単位を cmp-cc1 し，表に足していく (途中から再開できる)
@@ -1716,6 +1718,13 @@ cmp-all) shift; cmp_all "$@" ;;
 cmp-cc1) [ -n "${2:-}" ] || die "cmp-cc1 <lib>/<unit> [opt...]"; shift; cmp_cc1 "$@" ;;
 run-cc1) [ -n "${2:-}" ] || die "run-cc1 <file> [opt...]"; shift; run_cc1 "$@" ;;
 list) [ -n "${2:-}" ] || die "list <lib>"; unit_list "$2" ;;
+func-cache)
+    # 別の libc で同じ答を作る (tools/gen20.sh)。$2 は関数の一覧 libc.funcs を
+    # 置いた作業の置き場，$3 は configure スクリプト
+    [ $# -eq 3 ] && [ -s "$2/libc.funcs" ] || die "func-cache <libc.funcs の置き場> <configure>"
+    work=$2
+    func_cache "$3"
+    ;;
 object1) [ -n "${2:-}" ] || die "object1 <lib>/<unit>"; object1 "$2" ;;
 where) [ -n "${2:-}" ] || die "where <lib>/<unit>"; where "$2" ;;
 *)

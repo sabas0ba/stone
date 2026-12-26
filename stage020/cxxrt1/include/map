@@ -1,0 +1,32 @@
+// <map> --- 鍵から値への対応 (C++98 23.3.1 の部分集合)
+#ifndef _CXX_MAP
+#define _CXX_MAP
+
+#include <__tree>
+
+namespace std
+{
+  template <class P>
+  struct __first
+  {
+    const typename P::first_type &operator() (const P &p) const { return p.first; }
+  };
+
+  template <class K, class T, class C = less<K> >
+  class map
+    : public __tree<K, pair<const K, T>, __first<pair<const K, T> >, C>
+  {
+  public:
+    typedef K key_type;
+    typedef T mapped_type;
+    typedef pair<const K, T> value_type;
+
+    T &
+    operator[] (const K &k)
+    {
+      return this->insert (value_type (k, T ())).first->second;
+    }
+  };
+}
+
+#endif

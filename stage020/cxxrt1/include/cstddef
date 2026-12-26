@@ -1,0 +1,13 @@
+// <cstddef> --- C の <stddef.h> の名前を std に入れる (C++98 17.4.1.2)
+#ifndef _CXX_CSTDDEF
+#define _CXX_CSTDDEF
+
+#include <stddef.h>
+
+namespace std
+{
+  using ::size_t;
+  using ::ptrdiff_t;
+}
+
+#endif
