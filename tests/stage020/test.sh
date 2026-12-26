@@ -11,6 +11,8 @@
 #   4. 扱わない形 (long double など) を止めること
 #   5. ホストの cc で組んだ ncc2 と同じ .s を出すこと
 #   6. Linux 5.4 の C の単位で，.s が ncc1 と変わらないこと
+#   7. psABI の libc (libc30) を stone の OS の上で組み，それと結合した試験が
+#      同じ OS の上で走って，ホストの libc と同じ出力とファイルを作ること
 #
 # 6 は Linux の単位 (tools/linux19.sh pre) が要るので，無ければ飛ばし，
 # 飛ばしたことを出す。
@@ -129,6 +131,64 @@ if [ -n "$hostcc" ]; then
 else
     echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
 fi
+
+section "libc30: stone の OS の上で組み，その上で走らせる"
+
+lc="$out/lc"
+mkdir -p "$lc/root/s/libc30"
+cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas1 tmp/build/nld1 "$lc/root/"
+cp -r stage020/libc30/include stage020/libc30/src stage020/libc30/posix "$lc/root/s/libc30/"
+cp stage020/libsf1.c stage020/sf1.h stage020/sfdec1.h stage020/app30.lds "$lc/root/s/"
+find "$lc/root/s" -name '*.license' -exec rm -f {} +
+objs=""
+ltests=""
+{
+    echo 'mkdir o'
+    for f in $(cd "$lc/root" && ls s/libsf1.c s/libc30/src/*.c s/libc30/posix/*.c \
+        s/libc30/src/*.s s/libc30/posix/*.s | grep -v src/morecore); do
+        o=$(echo "${f#s/}" | tr / _)
+        case $f in
+        *.s) o=o/${o%.s}_s.o; echo "nas1 -o $o $f" ;;
+        *)  o=o/${o%.c}.o
+            echo "npp1 -E -undef -nostdinc -x c -I/s -I/s/libc30/include -o ${o%.o}.i $f"
+            echo "ncc2 -o ${o%.o}.s ${o%.o}.i"
+            echo "nas1 -o $o ${o%.o}.s" ;;
+        esac
+        echo "echo \"rc $o \$?\""
+        objs="$objs $o"
+    done
+    for f in tests/stage020/libc/*.c; do
+        b=$(basename "$f" .c)
+        ltests="$ltests $b"
+        cp "$f" "$lc/root/s/$b.c"
+        echo "npp1 -E -undef -nostdinc -x c -I/s/libc30/include -o o/$b.i s/$b.c"
+        echo "ncc2 -o o/$b.s o/$b.i"
+        echo "nas1 -o o/$b.o o/$b.s"
+        echo "nld1 -T s/app30.lds -o o/$b.elf$objs o/$b.o"
+        echo "echo \"rc $b.elf \$?\""
+        echo "mkdir r_$b"
+        echo "cd r_$b"
+        echo "../o/$b.elf arg > ../$b.out"
+        echo "cd .."
+    done
+} > "$lc/root/go.sh"
+OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$lc/root" "$lc/out"
+grep -q '^rc o/' "$lc/out.console" && ! grep '^rc o/' "$lc/out.console" | grep -qv ' 0$'
+report $? "libc30: 部品をすべて訳す"
+for b in $ltests; do
+    grep -q "^rc $b.elf 0\$" "$lc/out.console"
+    report $? "link: $b.elf を結合する"
+    if [ -n "$hostcc" ]; then
+        mkdir -p "$out/h_$b"
+        "${HOSTCC:-gcc}" -w -funsigned-char -o "$out/h_$b.elf" "tests/stage020/libc/$b.c" -lm
+        (cd "$out/h_$b" && "$repo_root/$out/h_$b.elf" arg > "$repo_root/$out/h_$b.out")
+        diff -u "$out/h_$b.out" "$lc/out/$b.out" > "$out/l-$b.diff" \
+            && diff -r "$out/h_$b" "$lc/out/r_$b" >> "$out/l-$b.diff"
+        r=$?
+        [ $r -eq 0 ] || head -20 "$out/l-$b.diff"
+        report $r "run: $b の出力と作ったファイルがホストの libc と一致する"
+    fi
+done
 
 section "ncc2: C の出力を ncc1 から変えていない (Linux 5.4 の C の単位)"
 
