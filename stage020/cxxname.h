@@ -9,6 +9,121 @@
  * 有効範囲から外へ向かって，その範囲に属するものを探す。
  */
 
+/* ==== テンプレートの表現 (処理は cxxtmpl.h) ==== */
+
+#define MAXTARG 16
+
+enum { TA_NONE, TA_TYPE, TA_VAL, TA_TMPL, TA_PVAL, TA_OPAQUE };
+
+/* テンプレートの実引数。TA_PVAL は値の仮引数の番号 (型紙だけに現れる) */
+struct targ {
+    int kind;
+    struct type *ty;
+    i64 val;
+    struct sym *sym;        /* 関数を指す値 */
+    struct tmpl *tmpl;
+    long pos, end;          /* TA_OPAQUE の字句 */
+};
+
+/* 型紙の型の中身 (type.dep) */
+struct tdep {
+    struct tmpl *tmpl;      /* TY_TID。仮引数のテンプレートなら 0 */
+    int tparm;              /* その番号 */
+    struct targ *args;
+    int n;
+    long pos, end;          /* TY_OPAQUE の字句 */
+    struct type *prefix;    /* TY_OPAQUE: 最初の :: の前の型 */
+    struct targ len;        /* TY_ARRAY: 仮引数に依る長さ */
+};
+
+struct tparam {
+    struct name *name;
+    int kind;               /* TA_TYPE・TA_VAL・TA_TMPL */
+    long tpos;              /* TA_VAL: 型の位置 */
+    long defpos;            /* 既定の実引数 (0 なら無い) */
+    struct tdecl *defin;    /* 既定の実引数を書いた宣言 */
+};
+
+/* template <...> に続く宣言の 1 つ */
+struct tdecl {
+    struct tparam p[MAXTARG];
+    int np;
+    struct scope *psc;      /* 仮引数を TY_TPARM などに束縛した範囲 */
+    struct scope *lex;      /* 宣言のあった範囲 */
+    long ord;               /* 宣言の通し番号 */
+    long pos;               /* template <...> の次 */
+    long npos;              /* 宣言子の名前 (~ か operator のこともある) */
+    int special;            /* 1 構築子，2 解体子，3 変換関数 */
+    int hasbody;
+    int isvar;
+    struct targ *pat;       /* 部分特殊化・クラスの外の定義の X<...> */
+    int npat;
+    struct param *params;   /* 関数の仮引数の型紙 */
+    struct type *ret;       /* 戻り値の型紙 */
+    int variadic;
+    struct tdecl *inner;    /* template <...> template <...> の内側 */
+    struct name *mname, *nest;      /* クラスの外の定義: メンバの名前と，入れ子のクラス */
+    struct tdecl *next;
+};
+
+struct inst {
+    struct tmpl *tmpl;
+    struct targ *args;
+    int n;
+    struct sym *sym;        /* クラスなら型の名前，関数ならその記号 */
+    int explicit_;          /* 明示的な特殊化 */
+    struct inst *next;
+};
+
+/* 書かれたままの実引数 (既定を補う前) から具体化を引く表 */
+struct instkey {
+    struct targ *args;
+    int n;
+    struct inst *in;
+    struct instkey *next;
+};
+
+struct tmpl {
+    struct name *name;
+    struct scope *sc;
+    int isclass;
+    int kind;
+    struct type *cls;       /* メンバ関数テンプレートのクラス */
+    struct tdecl *def;
+    struct tdecl *fwd;      /* 既定の実引数を書いた前の宣言 */
+    struct tdecl *partials, *outs;
+    struct inst *insts;
+    struct instkey *keys;
+};
+
+static int patmode;             /* 型紙を読んでいる */
+static int nogt;                /* > を実引数の並びの終わりとして読む */
+static int lazybody;            /* メンバ関数の本体を，使われる時まで読まない */
+static int inspec;              /* 明示的な特殊化の宣言子を読んでいる */
+static struct targ specargs[MAXTARG];   /* その f<...> の実引数 */
+static int nspecargs;
+static long lookord;            /* 修飾の無い名前の探索で見る宣言の番号の上限 (0 は無し) */
+
+static int has_dep(struct type *t);
+static int samedep(struct type *a, struct type *b);
+static int same_targ(struct targ *a, struct targ *b);
+static long angle_end(long i);
+static long skip_arg(long i, int inangle);
+static int dep_value(struct targ *a, int inangle);
+static int parse_targs(long i, long *end, struct targ *out);
+static struct sym *template_id(struct tmpl *t, int tparm, long i, long *end);
+static struct sym *opaque_chain(long start, long i, long *end, struct type *prefix);
+static int iscomplete(struct type *t);
+static void goto_tok(long i);
+static struct sym *explicit_fn(struct node *n);
+static struct sym *deduce_fntype(struct tmpl *t, struct targ *ea, int ne, struct type *ft);
+static struct sym *deduce_call(struct tmpl *t, struct targ *ea, int ne, struct node **av, int n);
+static int more_special(struct tmpl *a, struct tmpl *b);
+static void read_fn_targs(struct node *n);
+static struct node *default_arg(struct param *p);
+static int from_template(struct type *c);
+static void template_decl(struct type *cls);
+
 /* ==== 型の同一 ==== */
 
 /* 列挙・クラスを区別する。C の compatible は列挙を整数と同じとみなすので，
@@ -21,9 +136,13 @@ static int sametype(struct type *a, struct type *b, int ign)
     if (a->kind != b->kind || (!ign && a->qual != b->qual))
         return 0;
     switch (a->kind) {
+    case TY_TPARM: case TY_TID: case TY_OPAQUE:
+        return samedep(a, b);
     case TY_PTR: case TY_REF:
         return sametype(a->base, b->base, 0);
     case TY_ARRAY:
+        if (a->dep || b->dep)
+            return samedep(a, b) && sametype(a->base, b->base, 0);
         return (a->len == b->len || a->len < 0 || b->len < 0) && sametype(a->base, b->base, 0);
     case TY_STRUCT: case TY_UNION: case TY_ENUM:
         return a->sd == b->sd;
@@ -69,11 +188,18 @@ static int istypesym(struct sym *s)
 
 /* 有効範囲 sc にある n の宣言。変数・関数・typedef を先に，無ければタグを
  * 返す (C++98 3.3.7: 同じ範囲ではタグが隠れる)。tagonly はタグだけを探す */
+static long ordlim;             /* この番号より後の宣言を見ない (0 は無し) */
+
 static struct sym *lookup_in(struct scope *sc, struct name *n, int tagonly)
 {
     struct sym *s, *tag = 0, *r = 0;
+    if (sc->kind == SCP_TPARM) {
+        for (s = sc->syms; s && s->name != n; s = s->scopenext)
+            ;
+        return tagonly && s && s->kind != SY_TYPEDEF ? 0 : s;
+    }
     for (s = n->decls; s; s = s->ndecl) {
-        if (s->sc != sc)
+        if (s->sc != sc || (ordlim && s->ord > ordlim))
             continue;
         if (s->kind == SY_TAG)
             tag = s;
@@ -107,7 +233,9 @@ static struct sym *lookup(struct name *n, int tagonly)
     struct scope *sc;
     struct sym *s;
     for (sc = curscope; sc; sc = sc->up) {
+        ordlim = sc->kind == SCP_NS && !tagonly ? lookord : 0;
         s = lookup_ns(sc, n, tagonly);
+        ordlim = 0;
         if (s)
             return s;
     }
@@ -125,19 +253,33 @@ static struct sym *tagof(struct name *n)
     return cxx ? lookup(n, 1) : n->tag;
 }
 
-/* 位置 i から [::] 名前 (:: 名前)* を読む。最後の名前の記号を返し，*end に
- * 次の位置を置く。読み進めない。最後の名前の探索が失敗すれば 0 で，*last と
- * *lastsc に名前と探した範囲を残す (範囲が 0 なら修飾が無い) */
+static int isfntmpl(struct sym *s)
+{
+    return s->kind == SY_TEMPLATE && s->tmpl && !s->tmpl->isclass;
+}
+
+/* 関数か関数テンプレートの名前か */
+static int isfnsym(struct sym *s)
+{
+    return s->kind == SY_FUNC || isfntmpl(s);
+}
+
+/* 位置 i から [::] 名前[<...>] (:: 名前[<...>])* を読む。最後の名前の記号を
+ * 返し，*end に次の位置を置く。読み進めない。最後の名前の探索が失敗すれば 0 で，
+ * *last と *lastsc に名前と探した範囲を残す (範囲が 0 なら修飾が無い)。
+ * 関数テンプレートの <...> は読まない */
 static struct sym *qualified(long i, long *end, struct name **last, struct scope **lastsc)
 {
     struct scope *in = 0;
     struct sym *s;
-    int first = 1;
+    long start = i;
     if (toks[i].kind == T_PUNCT && toks[i].punct == P_SCOPE) {
         in = globscope;
         i++;
     }
     for (;;) {
+        if (toks[i].kind == T_KW && toks[i].id->kw == K_TEMPLATE)
+            i++;
         if (toks[i].kind != T_IDENT) {
             *end = i;
             *last = 0;
@@ -147,22 +289,34 @@ static struct sym *qualified(long i, long *end, struct name **last, struct scope
         *last = toks[i].id;
         *lastsc = in;
         s = in ? lookup_ns(in, *last, 0) : lookup(*last, 0);
-        first = 0;
         i++;
+        if (s && toks[i].kind == T_PUNCT && toks[i].punct == '<') {
+            if (s->kind == SY_TEMPLATE && (!s->tmpl || s->tmpl->isclass))
+                s = template_id(s->tmpl, (int)s->val, i, &i);
+            else if (s->isinjected && s->ty->sd->inst)
+                s = template_id(s->ty->sd->inst->tmpl, 0, i, &i);
+        }
         if (!(toks[i].kind == T_PUNCT && toks[i].punct == P_SCOPE)) {
             *end = i;
             return s;
         }
         if (!s)
             error_tok(&toks[i - 1], "宣言されていない有効範囲", (*last)->s);
+        if (patmode && istypesym(s) && has_dep(s->ty)) {
+            s = opaque_chain(start, i, end, s->ty);
+            return start > 0 && toks[start - 1].kind == T_KW
+                && toks[start - 1].id->kw == K_TYPENAME ? s : 0;
+        }
         if (s->kind == SY_NAMESPACE)
             in = s->nsscope;
-        else if (istypesym(s) && isclassy(s->ty) && s->ty->sd->sc)
+        else if (istypesym(s) && isclassy(s->ty)) {
+            iscomplete(s->ty);
             in = s->ty->sd->sc;
-        else
+            if (!in)
+                error_tok(&toks[i - 1], "不完全なクラスの後ろの ::", (*last)->s);
+        } else
             error_tok(&toks[i - 1], "有効範囲でない名前の後ろの ::", (*last)->s);
         i++;
-        (void)first;
     }
 }
 
@@ -172,12 +326,15 @@ static struct sym *type_at(long i, long *end)
     struct name *n;
     struct scope *sc;
     struct sym *s;
-    if (toks[i].kind != T_IDENT && !(toks[i].kind == T_PUNCT && toks[i].punct == P_SCOPE))
+    struct token *t = &toks[i], *u = t + 1;
+    if (t->kind != T_IDENT && !(t->kind == T_PUNCT && t->punct == P_SCOPE))
         return 0;
-    if (toks[i].kind == T_IDENT
-        && !(toks[i + 1].kind == T_PUNCT && toks[i + 1].punct == P_SCOPE)) {
+    if (t->kind == T_IDENT && !(u->kind == T_PUNCT && u->punct == P_SCOPE)) {
         *end = i + 1;
-        s = lookup(toks[i].id, 0);
+        s = lookup(t->id, 0);
+        if (s && u->kind == T_PUNCT && u->punct == '<'
+            && ((s->kind == SY_TEMPLATE && !isfntmpl(s)) || (s->isinjected && s->ty->sd->inst)))
+            s = qualified(i, end, &n, &sc);
     } else
         s = qualified(i, end, &n, &sc);
     return istypesym(s) ? s : 0;
@@ -198,6 +355,9 @@ struct mangler {
 };
 
 static void mang_type(struct mangler *m, struct type *t);
+static void mang_targs(struct mangler *m, struct targ *a, int n);
+static void mang_tname(struct mangler *m, struct scope *sc, const char *comp);
+static char *mangle(struct sym *s);
 
 static int mang_find(struct mangler *m, const char *key)
 {
@@ -245,6 +405,23 @@ static int isstd(struct scope *sc)
 
 static char *scope_key(struct scope *sc);
 
+/* 前置きになる範囲まで外へ出る。テンプレートの仮引数と区間は現れない */
+static struct scope *mang_up(struct scope *sc)
+{
+    sc = sc->kind == SCP_CLASS ? sc->cls->sd->in : sc->up;
+    while (sc && (sc->kind == SCP_BLOCK || sc->kind == SCP_TPARM))
+        sc = sc->up;
+    return sc;
+}
+
+static char *src_comp(struct name *n)
+{
+    struct buf b;
+    memset(&b, 0, sizeof b);
+    bprintf(&b, "%d%s", n->len, n->s);
+    return b.p;
+}
+
 static void mang_scope(struct mangler *m, struct scope *sc)
 {
     char *key = 0;
@@ -259,11 +436,16 @@ static void mang_scope(struct mangler *m, struct scope *sc)
         if (mang_find(m, key))
             return;
     }
-    mang_scope(m, sc->up);
-    if (sc->kind == SCP_NS && !sc->name)
-        bputs(&m->out, "12_GLOBAL__N_1");
-    else
-        mang_src(m, sc->name);
+    if (sc->kind == SCP_CLASS && sc->cls->sd->inst) {
+        mang_tname(m, mang_up(sc), src_comp(sc->name));
+        mang_targs(m, sc->cls->sd->inst->args, sc->cls->sd->inst->n);
+    } else {
+        mang_scope(m, mang_up(sc));
+        if (sc->kind == SCP_NS && !sc->name)
+            bputs(&m->out, "12_GLOBAL__N_1");
+        else
+            mang_src(m, sc->name);
+    }
     if (key)
         mang_add(m, key);
 }
@@ -278,37 +460,142 @@ static char *scope_key(struct scope *sc)
     return k.out.p ? k.out.p : xstrdup("");
 }
 
-static int memq;                /* 符号化しているメンバ関数の修飾 */
-
-/* 有効範囲 sc の名前 n */
-static void mang_name(struct mangler *m, struct scope *sc, struct name *n, int local)
+/* テンプレートの名前 (実引数の前まで)。comp は最後の成分の符号 */
+static void mang_tname(struct mangler *m, struct scope *sc, const char *comp)
 {
-    while (sc && sc->kind == SCP_BLOCK)
-        sc = sc->up;
-    if (!sc || sc == globscope || isstd(sc)) {
-        if (sc && sc != globscope)
-            bputs(&m->out, "St");
-        if (local)
-            bputs(&m->out, "L");
-        mang_src(m, n);
+    struct buf b;
+    char *k = sc ? scope_key(sc) : xstrdup("");
+    memset(&b, 0, sizeof b);
+    bputs(&b, k);
+    bputs(&b, comp);
+    if (mang_find(m, b.p))
         return;
-    }
-    bputs(&m->out, memq & Q_CONST ? "NK" : "N");
     mang_scope(m, sc);
-    if (local)
-        bputs(&m->out, "L");
-    mang_src(m, n);
+    bputs(&m->out, comp);
+    mang_add(m, b.p);
+}
+
+static void mang_num(struct mangler *m, i64 v)
+{
+    char b[32];
+    if (v < 0) {
+        bputs(&m->out, "n");
+        v = -v;
+    }
+    bputs(&m->out, i64str(v, b));
+}
+
+/* 番号 i のテンプレートの仮引数 (T_・T0_・...) */
+static void mang_tparm(struct mangler *m, i64 i)
+{
+    bputs(&m->out, "T");
+    if (i > 0)
+        mang_num(m, i - 1);
+    bputs(&m->out, "_");
+}
+
+/* 式の字句の列を，そのまま名前にする。GCC は式を木として符号化するので，この形の
+ * 名前だけは GCC と一致しない (docs/stage020-cxx.md 3.2) */
+static void mang_toks(struct mangler *m, long i, long end)
+{
+    struct buf b;
+    const char *p;
+    memset(&b, 0, sizeof b);
+    for (; i < end; i++) {
+        char d[48];
+        switch (toks[i].kind) {
+        case T_IDENT: case T_KW:
+            sprintf(d, "%d", toks[i].id->len);
+            bputs(&b, d);
+            bputs(&b, toks[i].id->s);
+            break;
+        case T_PUNCT:
+            sprintf(d, "_%x", (unsigned)toks[i].punct);
+            bputs(&b, d);
+            break;
+        default:
+            sprintf(d, "_L%lx", (unsigned long)toks[i].val);
+            bputs(&b, d);
+        }
+    }
+    p = b.p ? b.p : "";
+    bprintf(&m->out, "u%d%s", (int)strlen(p), p);
+}
+
+static void mang_targs(struct mangler *m, struct targ *a, int n)
+{
+    int i;
+    bputs(&m->out, "I");
+    for (i = 0; i < n; i++, a++)
+        switch (a->kind) {
+        case TA_TYPE:
+            mang_type(m, a->ty);
+            break;
+        case TA_VAL:
+            if (a->sym) {
+                bprintf(&m->out, "XadL_Z%sEE", mangle(a->sym) + 2);
+                break;
+            }
+            bputs(&m->out, "L");
+            mang_type(m, unqual(a->ty));
+            mang_num(m, a->val);
+            bputs(&m->out, "E");
+            break;
+        case TA_TMPL:
+            if (m->full || a->tmpl->sc == globscope || isstd(a->tmpl->sc))
+                mang_tname(m, a->tmpl->sc, src_comp(a->tmpl->name));
+            else {
+                bputs(&m->out, "N");
+                mang_tname(m, a->tmpl->sc, src_comp(a->tmpl->name));
+                bputs(&m->out, "E");
+            }
+            break;
+        case TA_PVAL:
+            bputs(&m->out, "X");
+            mang_tparm(m, a->val);
+            bputs(&m->out, "E");
+            break;
+        default:
+            mang_toks(m, a->pos, a->end);
+        }
     bputs(&m->out, "E");
 }
 
-static void mang_params(struct mangler *m, struct type *f)
+static int memq;                /* 符号化しているメンバ関数の修飾 */
+
+/* 有効範囲 sc の，符号 comp の名前。in があればその実引数を付ける */
+static void mang_name(struct mangler *m, struct scope *sc, const char *comp, int local,
+                      struct inst *in)
 {
-    struct param *p;
-    if (!f->params && !f->variadic)
+    struct buf b;
+    int nested;
+    while (sc && (sc->kind == SCP_BLOCK || sc->kind == SCP_TPARM))
+        sc = sc->up;
+    nested = sc && sc != globscope && !isstd(sc);
+    memset(&b, 0, sizeof b);
+    if (local)
+        bputs(&b, "L");
+    bputs(&b, comp);
+    if (nested)
+        bputs(&m->out, memq & Q_CONST ? "NK" : "N");
+    if (in) {
+        mang_tname(m, sc, b.p);
+        mang_targs(m, in->args, in->n);
+    } else {
+        mang_scope(m, sc);
+        bputs(&m->out, b.p);
+    }
+    if (nested)
+        bputs(&m->out, "E");
+}
+
+static void mang_params(struct mangler *m, struct param *p, int variadic)
+{
+    if (!p && !variadic)
         bputs(&m->out, "v");
-    for (p = f->params; p; p = p->next)
+    for (; p; p = p->next)
         mang_type(m, unqual(p->ty));
-    if (f->variadic)
+    if (variadic)
         bputs(&m->out, "z");
 }
 
@@ -346,7 +633,15 @@ static void mang_type(struct mangler *m, struct type *t)
             mang_type(m, t->base);
             break;
         case TY_ARRAY:
-            if (t->len >= 0)
+            if (t->dep) {
+                /* 仮引数に依る長さ */
+                bputs(&m->out, "A");
+                if (t->dep->len.kind == TA_PVAL)
+                    mang_tparm(m, t->dep->len.val);
+                else
+                    mang_toks(m, t->dep->len.pos, t->dep->len.end);
+                bputs(&m->out, "_");
+            } else if (t->len >= 0)
                 bprintf(&m->out, "A%L_", t->len);
             else
                 bputs(&m->out, "A_");
@@ -355,7 +650,7 @@ static void mang_type(struct mangler *m, struct type *t)
         case TY_FUNC:
             bputs(&m->out, "F");
             mang_type(m, t->base);
-            mang_params(m, t);
+            mang_params(m, t->params, t->variadic);
             bputs(&m->out, "E");
             break;
         case TY_STRUCT: case TY_UNION: case TY_ENUM: {
@@ -373,9 +668,58 @@ static void mang_type(struct mangler *m, struct type *t)
                 /* 前置きとして現れた時と同じ鍵にする (scope_key) */
                 mang_scope(m, in);
                 mang_src(m, n);
+                if (t->sd->inst)
+                    mang_targs(m, t->sd->inst->args, t->sd->inst->n);
                 return;
             }
-            mang_name(m, in, n, 0);
+            {
+                int q = memq;
+                memq = 0;
+                mang_name(m, in, src_comp(n), 0, t->sd->inst);
+                memq = q;
+            }
+            break;
+        }
+        case TY_TPARM:
+            mang_tparm(m, t->dep->tparm);
+            break;
+        case TY_TID:
+            if (!t->dep->tmpl) {
+                mang_tparm(m, t->dep->tparm);
+                mang_targs(m, t->dep->args, t->dep->n);
+            } else {
+                struct tmpl *tm = t->dep->tmpl;
+                int nested = !m->full && tm->sc != globscope && !isstd(tm->sc);
+                if (nested)
+                    bputs(&m->out, "N");
+                mang_tname(m, tm->sc, src_comp(tm->name));
+                mang_targs(m, t->dep->args, t->dep->n);
+                if (nested)
+                    bputs(&m->out, "E");
+            }
+            break;
+        case TY_OPAQUE: {
+            /* typename X<T>::a::b */
+            long i = t->dep->pos;
+            int simple = 1;
+            while (!(toks[i].kind == T_PUNCT && toks[i].punct == P_SCOPE && i > t->dep->pos))
+                i = toks[i + 1].kind == T_PUNCT && toks[i + 1].punct == '<' ? angle_end(i + 1)
+                    : i + 1;
+            {
+                long k;
+                for (k = i; k < t->dep->end; k += 2)
+                    if (toks[k + 1].kind != T_IDENT || k + 2 > t->dep->end)
+                        simple = 0;
+            }
+            if (!simple) {
+                mang_toks(m, t->dep->pos, t->dep->end);
+                break;
+            }
+            bputs(&m->out, "N");
+            mang_type(m, t->dep->prefix);
+            for (; i < t->dep->end; i += 2)
+                mang_src(m, toks[i + 1].id);
+            bputs(&m->out, "E");
             break;
         }
         default:
@@ -413,6 +757,8 @@ static const char *opcode(const char *op, int nargs)
     return 0;
 }
 
+static int mang_base;           /* 構築子・解体子を，基底のための入口の名前にする */
+
 /* 関数・変数の記号の名前。C の結合のもの・main・グローバルの変数は綴りの
  * まま。それ以外は _Z で始める */
 static char *mangle(struct sym *s)
@@ -421,22 +767,18 @@ static char *mangle(struct sym *s)
     struct name *n = s->name;
     struct scope *sc = s->sc;
     int local = s->sclass == SC_STATIC && sc && sc->kind != SCP_CLASS;
-    if (s->isctor || s->isdtor || s->isconv) {
-        memset(&m, 0, sizeof m);
+    memset(&m, 0, sizeof m);
+    if (s->isconv) {
         bputs(&m.out, "_ZN");
         if (s->ty->memq & Q_CONST)
             bputs(&m.out, "K");
         mang_scope(&m, sc);
-        if (s->isconv) {
-            bputs(&m.out, "cv");
-            mang_type(&m, s->ty->base);
-        } else
-            bputs(&m.out, s->isctor ? "C1" : s->isdeleting ? "D0" : "D1");
+        bputs(&m.out, "cv");
+        mang_type(&m, s->ty->base);
         bputs(&m.out, "E");
-        mang_params(&m, s->ty);
+        mang_params(&m, s->ty->params, s->ty->variadic);
         return m.out.p;
     }
-    memset(&m, 0, sizeof m);
     if (s->externc)
         return n->s;
     if (sc == globscope && s->kind == SY_VAR && !local)
@@ -445,7 +787,10 @@ static char *mangle(struct sym *s)
         return n->s;
     bputs(&m.out, "_Z");
     memq = s->kind == SY_FUNC ? s->ty->memq : 0;
-    if (strncmp(n->s, "operator", 8) == 0 && !isidc((unsigned char)n->s[8])) {
+    if (s->isctor || s->isdtor)
+        mang_name(&m, sc, s->isctor ? mang_base ? "C2" : "C1"
+                  : s->isdeleting ? "D0" : mang_base ? "D2" : "D1", 0, s->finst);
+    else if (strncmp(n->s, "operator", 8) == 0 && !isidc((unsigned char)n->s[8])) {
         /* 名前を演算子の符号に置き換えて出す */
         struct param *p;
         const char *op = n->s + 8;
@@ -454,23 +799,19 @@ static char *mangle(struct sym *s)
             k++;
         if (*op == ' ')
             op++;
-        if (sc && sc != globscope && !isstd(sc)) {
-            bputs(&m.out, memq & Q_CONST ? "NK" : "N");
-            mang_scope(&m, sc);
-            bputs(&m.out, opcode(op, k));
-            bputs(&m.out, "E");
-        } else {
-            if (sc && sc != globscope)
-                bputs(&m.out, "St");
-            if (local)
-                bputs(&m.out, "L");
-            bputs(&m.out, opcode(op, k));
-        }
+        mang_name(&m, sc, opcode(op, k), local, s->finst);
     } else
-        mang_name(&m, sc, n, local);
+        mang_name(&m, sc, src_comp(n), local, s->finst);
     memq = 0;
-    if (s->kind == SY_FUNC)
-        mang_params(&m, s->ty);
+    if (s->kind == SY_FUNC && s->finst) {
+        /* テンプレートの具体化は，戻り値の型と，仮引数のままの型を持つ
+         * (Itanium C++ ABI 5.1.5) */
+        struct tdecl *d = s->finst->tmpl->def;
+        if (!s->isctor)
+            mang_type(&m, d->ret);
+        mang_params(&m, d->params, d->variadic);
+    } else if (s->kind == SY_FUNC)
+        mang_params(&m, s->ty->params, s->ty->variadic);
     return m.out.p;
 }
 

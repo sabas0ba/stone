@@ -78,31 +78,52 @@ static struct name *operator_name(void)
     return intern(b, (long)strlen(b));
 }
 
+/* 明示的な特殊化の名前の後ろの <...> */
+static void spec_targs(void)
+{
+    long end;
+    if (inspec && ispunct_('<')) {
+        nspecargs = parse_targs(tp, &end, specargs);
+        goto_tok(end);
+    }
+}
+
 /* 宣言子の名前。無ければ 0 */
 static struct name *declname(void)
 {
     struct name *n;
     struct scope *sc;
     long end;
+    int isq;
     declscope = 0;
-    if (iskw(K_OPERATOR))
-        return operator_name();
-    if (tok()->kind == T_IDENT
-        && !(peekn(1)->kind == T_PUNCT && peekn(1)->punct == P_SCOPE)) {
-        n = tok()->id;
-        advance();
+    if (iskw(K_OPERATOR)) {
+        n = operator_name();
+        spec_targs();
         return n;
     }
     if (tok()->kind != T_IDENT && !ispunct_(P_SCOPE))
         return 0;
+    isq = !(tok()->kind == T_IDENT && !(peekn(1)->kind == T_PUNCT && peekn(1)->punct == P_SCOPE));
+    if (!isq && peekn(1)->kind == T_PUNCT && peekn(1)->punct == '<') {
+        /* X<...>::f */
+        end = angle_end(tp + 1);
+        isq = end && toks[end].kind == T_PUNCT && toks[end].punct == P_SCOPE;
+    }
+    if (!isq) {
+        n = tok()->id;
+        advance();
+        spec_targs();
+        return n;
+    }
     qualified(tp, &end, &n, &sc);
     declscope = sc;
-    while (tp < end)
-        advance();
+    goto_tok(end);
     if (iskw(K_OPERATOR))
-        return operator_name();
+        n = operator_name();
     if (!n)
         perr("修飾の後ろに名前が無い");
+    spec_targs();
+    declscope = sc;
     return n;
 }
 
@@ -113,10 +134,13 @@ static void merge_defaults(struct type *a, struct type *b)
     if (a->kind != TY_FUNC || b->kind != TY_FUNC)
         return;
     for (p = a->params, q = b->params; p && q; p = p->next, q = q->next) {
-        if (!p->def)
-            p->def = q->def;
-        else if (!q->def)
-            q->def = p->def;
+        if (!p->defpos) {
+            p->defpos = q->defpos;
+            p->defsc = q->defsc;
+        } else if (!q->defpos) {
+            q->defpos = p->defpos;
+            q->defsc = p->defsc;
+        }
     }
 }
 
@@ -128,7 +152,7 @@ static struct sym *cxx_redecl(struct name *n, int kind, struct type *ty)
     while (sc->kind == SCP_BLOCK)
         sc = sc->up;            /* 局所の extern は名前空間のものを指す */
     for (s = n->decls; s; s = s->ndecl) {
-        if (s->sc != sc || s->alias_of || s->kind == SY_TAG)
+        if (s->sc != sc || s->alias_of || s->kind == SY_TAG || s->kind == SY_TEMPLATE)
             continue;
         if (s->kind != kind)
             return s;           /* 種類の違う再宣言 (呼ぶ側が誤りにする) */
@@ -139,59 +163,6 @@ static struct sym *cxx_redecl(struct name *n, int kind, struct type *ty)
     if (externc && n->gsym && n->gsym->externc && n->gsym->kind == kind)
         return n->gsym;
     return 0;
-}
-
-/* < から対応する > まで読み飛ばす */
-static void skip_angles(void)
-{
-    int depth = 0, paren = 0;
-    expect_p('<');
-    depth = 1;
-    while (depth > 0) {
-        if (tok()->kind == T_EOF)
-            perr("< が閉じていない");
-        if (ispunct_('(') || ispunct_('['))
-            paren++;
-        else if (ispunct_(')') || ispunct_(']'))
-            paren--;
-        else if (!paren && ispunct_('<'))
-            depth++;
-        else if (!paren && ispunct_('>'))
-            depth--;
-        advance();
-    }
-}
-
-/* テンプレートの宣言を読み飛ばす。使われれば「宣言されていない名前」になる */
-static void skip_template(void)
-{
-    int depth = 0;
-    advance();
-    if (!ispunct_('<')) {
-        while (!accept_p(';'))  /* 明示的な具体化 */
-            advance();
-        return;
-    }
-    skip_angles();
-    for (;;) {
-        if (tok()->kind == T_EOF)
-            perr("テンプレートの宣言が閉じていない");
-        if (ispunct_('{') || ispunct_('('))
-            depth++;
-        else if (ispunct_(')'))
-            depth--;
-        else if (ispunct_('}')) {
-            if (--depth == 0) {
-                advance();
-                accept_p(';');
-                return;
-            }
-        } else if (depth == 0 && ispunct_(';')) {
-            advance();
-            return;
-        }
-        advance();
-    }
 }
 
 /* using の後 */
@@ -236,6 +207,7 @@ static void using_decl(void)
             a->alias_of = real_sym(list[k]);
             a->val = list[k]->val;
             a->nsscope = list[k]->nsscope;
+            a->tmpl = list[k]->tmpl;
         }
     }
 }
@@ -277,7 +249,17 @@ static void skip_body(void)
 
 static void defer_body(struct sym *s, struct scope *lex)
 {
-    struct deferred *d = xmalloc(sizeof(struct deferred));
+    struct deferred *d;
+    if (lazybody) {
+        s->lazypos = tp;
+        s->lazylex = lex;
+        s->lazyord = lookord;
+        s->isinline = 1;
+        s->defined = 1;
+        skip_body();
+        return;
+    }
+    d = xmalloc(sizeof(struct deferred));
     d->fn = s;
     d->pos = tp;
     d->lex = lex;
@@ -599,17 +581,17 @@ static struct sym *declare_method(struct type *c, struct name *n, struct type *t
         isstatic = 1;           /* 書かなくても static (C++98 12.5) */
     if (find_method(sd->sc, n, t))
         error_tok(tok(), "メンバ関数の重なる宣言", n->s);
-    s = new_method(c, n, t, isstatic);
+    s = new_method(c, n, t, isstatic, 1);
     s->at = d->at;
     s->isctor = kind == 1;
     s->isdtor = kind == 2;
     s->isconv = kind == 3;
     s->isvirt = d->isvirtual;
     s->isexplicit = d->isexplicit;
-    s->isinline = d->isinline;
+    s->isinline = d->isinline || lazybody;
     if (kind == 1) {
         sd->userctor = 1;
-        if (t->params && !(t->params->next && !t->params->next->def)
+        if (t->params && !(t->params->next && !t->params->next->defpos)
             && t->params->ty->kind == TY_REF && isclassy(t->params->ty->base)
             && t->params->ty->base->sd == sd)
             sd->usercopy = 1;
@@ -681,7 +663,9 @@ static void friend_decl(struct type *c)
         expect_p(';');          /* 他のクラスのメンバ関数 */
         return;
     }
+    curscope = declscope;       /* 初めての宣言なら，囲む名前空間に置く */
     s = global_sym(n, SY_FUNC, t, SC_NONE, &d.at);
+    curscope = save;
     declscope = 0;
     if (d.isinline)
         s->isinline = 1;
@@ -865,7 +849,7 @@ static void cxx_class(struct type *t, int kind, int isclass)
                 break;
             }
             s = type_at(tp, &end);
-            if (!s || !isclassy(s->ty) || !s->ty->sd->complete)
+            if (!s || !isclassy(s->ty) || !iscomplete(s->ty))
                 error_tok(tok(), "基底が完全なクラスでない", 0);
             while (tp < end)
                 advance();
@@ -909,7 +893,7 @@ static void cxx_class(struct type *t, int kind, int isclass)
             continue;
         }
         if (iskw(K_TEMPLATE)) {
-            skip_template();
+            template_decl(t);
             continue;
         }
         /* 構築子・解体子・変換関数には型が無い */
@@ -1152,7 +1136,7 @@ static void cxx_decls(int inbrace)
         if (iskw(K_ASM))
             perr("C++ の大域の asm は扱わない");
         if (iskw(K_TEMPLATE)) {
-            skip_template();
+            template_decl(0);
             continue;
         }
         if (accept_kw(K_NAMESPACE)) {
