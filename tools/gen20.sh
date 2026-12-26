@@ -6,6 +6,7 @@
 #   gen20.sh units <c|cxx>   生成器に要る単位の一覧 (「obj source」)
 #   gen20.sh objs <c|cxx>    その単位をホスト版の ncc2 と nas1 で .o にし，表を出す
 #
+#   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
 #                        gcc で組んだものと比べる
 #
@@ -80,6 +81,10 @@ config() {
     mv "$work/gcc/auto-host.h" "$work/auto-host.h"
     (cd "$ref/obj/gcc" && cp ./*.h ./*.c ./*.def gtyp-input.list "$work/gcc/" 2> /dev/null) || true
     mv "$work/auto-host.h" "$work/gcc/auto-host.h"
+    mkdir -p "$work/gcc/build"
+    cp "$ref/obj/gcc/build/gencondmd.c" "$work/gcc/build/"
+    # libcpp の Makefile が作る 1 行の見出し
+    echo '#define LOCALEDIR "/usr/local/share/locale"' > "$work/libcpp/localedir.h"
     [ -s "$work/gcc/options.h" ] || die "host の生成物が写せていない"
     echo "config: 関数 $(wc -l < "$work/libc.funcs") 個の libc に合わせた" >&2
 }
@@ -103,15 +108,26 @@ obj1() {
     case "$s" in
     libiberty/*) inc="-I$work/libiberty -I$src/include" ;;
     libcpp/*) inc="-I$work/libcpp -I$src/libcpp -I$src/include -I$src/libcpp/include" ;;
-    *) inc="-DIN_GCC -DCROSS_DIRECTORY_STRUCTURE -DGENERATOR_FILE -I$work/gcc -I$src/gcc -I$src/include -I$src/libcpp/include -I$work/gmp" ;;
+    *) inc="-I$work/gcc -I$src/gcc -I$src/include -I$src/libcpp/include -I$work/gmp" ;;
     esac
     f="$src/$s"
     [ -f "$f" ] || f="$work/gcc/$s"     # 生成した単位
     b="$work/obj/$(echo "${o%.o}" | tr / _)"
     lang="-x c -std=gnu89"; flag=
     if [ "$k" = cxx ]; then lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++'; fi
+    # 単位ごとの -D は，host で組んだ時の命令行から取る
+    nr=$(awk -v o="$o" '$2 == o { print $4; exit }' "$ref/compiles.txt")
+    set --
+    if [ -n "$nr" ]; then
+        defs=$(sed -n "${nr}p" "$ref/cmds.txt" | cut -f3)
+        eval "set -- $defs"
+        for a in "$@"; do
+            shift
+            case "$a" in -D*) set -- "$@" "$a" ;; esac
+        done
+    fi
     # shellcheck disable=SC2086
-    if ! "$HOSTCC" -E $lang -undef -nostdinc -include "$repo_root/stage020/predef-ncc2.h" -DHAVE_CONFIG_H $inc -isystem "$libc" \
+    if ! "$HOSTCC" -E $lang -undef -nostdinc -include "$repo_root/stage020/predef-ncc2.h" -DHAVE_CONFIG_H "$@" $inc -isystem "$libc" \
         -o "$b.i" "$f" 2> "$b.err"; then st=pp
     elif ! "$h/ncc2" $flag -o "$b.s" "$b.i" 2> "$b.err"; then st=ncc2
     elif ! "$h/nas1" -o "$b.o" "$b.s" 2> "$b.err"; then st=nas1
@@ -130,7 +146,24 @@ objs() {
     sed "s|^|$1 |" "$work/units-$1.txt" | xargs -P "$jobs" -n 3 sh tools/gen20.sh obj1 \
         | LC_ALL=C sort > "$work/objs-$1.txt"
     cat "$work/objs-$1.txt"
+    if [ "$1" = c ]; then
+        # C の部品は libiberty だけである。host の build と同じく書庫にする
+        rm -f "$work/libiberty.a"
+        # shellcheck disable=SC2046
+        "$h/nar1" rcs "$work/libiberty.a" $(awk -F'\t' '$2 == "ok" { print $1 }' "$work/objs-c.txt" \
+            | sed "s|/|_|g; s|^|$work/obj/|")
+    fi
     ! awk -F'\t' '$2 != "ok" { bad = 1 } END { exit !bad }' "$work/objs-$1.txt"
+}
+
+# 生成器 $1 (build/genX) を結合する。先に objs c と objs cxx が要る
+link() {
+    mkdir -p "$work/bin"
+    # shellcheck disable=SC2046
+    "$h/nld1" -T stage020/app30.lds -o "$work/bin/${1#build/}" "$work/lib/libc30_posix_crt0_s.o" \
+        $(awk -v p="$1" '$1 == p && $2 == "cxx" { print $3 }' "$ref/units.txt" \
+            | sed "s|/|_|g; s|^|$work/obj/|") \
+        "$work/libiberty.a" "$work/lib/libc30.a" || die "結合できない: $1"
 }
 
 iberty() {
@@ -146,10 +179,8 @@ iberty() {
         -I"$work/libiberty" -I"$src/include" -isystem "$libc" -o "$d/t.i" "$t"
     "$h/ncc2" -o "$d/t.s" "$d/t.i"
     "$h/nas1" -o "$d/t.o" "$d/t.s"
-    # shellcheck disable=SC2046
     "$h/nld1" -T stage020/app30.lds -o "$d/root/t" "$work/lib/libc30_posix_crt0_s.o" "$d/t.o" \
-        $(awk '{ print $1 }' "$work/units-c.txt" | sed "s|/|_|g; s|^|$work/obj/|") \
-        "$work/lib/libc30.a"
+        "$work/libiberty.a" "$work/lib/libc30.a"
     echo t > "$d/root/boot"
     OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
     diff -u "$d/host.out" "$d/out.console" && echo "ok    iberty"
@@ -163,5 +194,6 @@ units) units "$1" ;;
 obj1) obj1 "$@" ;;
 objs) objs "$1" ;;
 iberty) iberty ;;
-*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | iberty}" >&2; exit 2 ;;
+link) link "$1" ;;
+*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | link <build/genX> | iberty}" >&2; exit 2 ;;
 esac
