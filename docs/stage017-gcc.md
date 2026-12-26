@@ -125,7 +125,9 @@ tcc の `configure` は実行できたが，GCC の `configure` にはさらに�
 対象の側の `libstdc++` / `libsupc++` とそのヘッダが要る。 stone の OS に
 あるのは C の libc だけである。
 
-方式は 2 つあり，**どちらも測っていない**。
+**決定: `libstdc++` は移さず，GCC 7 が使う範囲だけを自分で書く** ([stage017-gcc7.md](stage017-gcc7.md) 4 章)。以下は決める前の比較である。
+
+方式は 2 つある。
 
 | | 中身 | 大きさの見当 |
 |---|---|---|
@@ -908,7 +910,7 @@ diffglob (os):   一致 24 / 食い違い 0
 2. ~~配布ソースツリーをsfs3/kernel24の上限と比較する。~~ 完了。現在の構成には収まらない。
 3. ~~sfsの名前長とkernelのmemory mapを更新する。~~ 完了。7章 (sfs4 / kernel25)。
 4. ~~GCC 4.7.4のC translation unitを stone toolchainへ入力し、C対応とlibcの不足を記録する。~~ libiberty / libcppは完了 (8章)。70単位のうち42単位が`.o`まで通り、C適合の不足が8つ、libcの不足が3つ、前処理器の未対応が1つ、処理容量の上限が1つ出た。gcc/本体 (362単位) は8.7の1〜2に対応してから測る。
-5. GCC 7のbuildに必要なC++ subsetとruntime symbolを静的に測定し、案Aの実装範囲を決める。
+5. ~~GCC 7のbuildに必要なC++ subsetとruntime symbolを静的に測定し、案Aの実装範囲を決める。~~ 完了。版は GCC 7.5.0。範囲と未決事項は[stage017-gcc7.md](stage017-gcc7.md)にある。
 
 ### 6.2 sfsと差分build
 

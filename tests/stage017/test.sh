@@ -1911,4 +1911,16 @@ else
     report $? "diff: libc の値が我々の OS とホストで一致する"
 fi
 
+section "案 A の測定の道具 (C++ の形を数える走査器)"
+
+# tools/gcc7-ast.awk は clang の AST の文字の形を読む。clang も GCC 7 のソースも
+# 無い環境でも，答の判っている小さな入力の AST を置いておけば数え方は
+# 確かめられる (docs/stage017-gcc7.md)
+awk -v src=/none -f tools/gcc7-ast.awk tests/stage017/fixtures/gcc7-ast.txt \
+    | grep -v '^@file\|^@kind' | sed 's|tests/stage017/fixtures/||' \
+    | LC_ALL=C sort > "$out/gcc7-ast.out"
+diff -u tests/stage017/expected/gcc7-ast.txt "$out/gcc7-ast.out" > "$out/gcc7-ast.diff"
+report $? "cxx: 使われた C++ の形と位置を，答のとおりに出す"
+[ -s "$out/gcc7-ast.diff" ] && sed -n '4,$p' "$out/gcc7-ast.diff"
+
 summary
