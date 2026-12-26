@@ -23,7 +23,11 @@ set -eu
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
-ext="$repo_root/docs/external"
+# 取得物が symlink の先にあっても，生成物に残る経路が host の基準と揃うように解く
+ext=$(cd "$repo_root/docs/external" 2> /dev/null && pwd -P) || {
+    echo "gen20.sh: docs/external が無い (sh tools/fetch.sh gcc7 など)" >&2
+    exit 1
+}
 src="$ext/gcc7"
 work="$repo_root/tmp/gen20"
 ref="$repo_root/tmp/g7"
@@ -169,7 +173,8 @@ link() {
 }
 
 # 生成器ごとの走らせ方 (GCC の Makefile と同じ引数)。1 行が 1 回の走行で，
-# 「出力の名前 引数...」。入力のファイルは inputs が根に写す
+# 「出力の名前 引数...」。出力の名前が - なら，生成器が自分でファイルを作る。
+# 入力のファイルは inputs が根に写す
 runs() {
     case "$1" in
     gengenrtl) echo 'genrtl.h' ;;
@@ -180,6 +185,9 @@ runs() {
         echo 'common-target-hooks-def.h "Common Target Hook"'
         echo 'tm.texi -d tm.texi.in' ;;
     genchecksum) echo 'cc1-checksum.c genhooks.c tm.texi.in' ;;
+    gengtype)
+        echo '- -S s/gcc -I gtyp-input.list -w gtype.state'
+        echo '- -r gtype.state' ;;
     *) die "走らせ方を決めていない生成器: $1" ;;
     esac
 }
@@ -188,6 +196,18 @@ inputs() {
     case "$1" in
     genhooks) cp "$src/gcc/doc/tm.texi.in" "$2/" ;;
     genchecksum) cp "$src/gcc/doc/tm.texi.in" "$src/gcc/genhooks.c" "$2/" ;;
+    gengtype)
+        # 並びにあるファイルを，元の木と同じ配置で s/ に写す
+        sed "s|^$src/|s/|" "$work/gcc/gtyp-input.list" > "$2/gtyp-input.list"
+        mkdir -p "$2/s/gcc"
+        sed -n 's|^s/||p' "$2/gtyp-input.list" | sort -u | while read -r f; do
+            n=$(echo "$f" | sed 's|^gcc/\.\./||')
+            mkdir -p "$2/s/$(dirname "$n")"
+            cp "$src/$n" "$2/s/$n"
+        done
+        grep '^[^s[][^/]*$' "$2/gtyp-input.list" | sort -u | while read -r f; do
+            cp "$work/gcc/$f" "$2/"
+        done ;;
     esac
 }
 
@@ -202,13 +222,23 @@ run() {
     inputs "$g" "$d/root"
     inputs "$g" "$d/host"
     runs "$g" | while read -r o args; do
-        echo "$g $args > $o"
+        if [ "$o" = - ]; then echo "$g $args"; else echo "$g $args > $o"; fi
         echo "echo \"rc $o \$?\""
     done > "$d/root/go.sh"
     (cd "$d/host" && sed "s|^$g |$ref/obj/gcc/build/$g |" ../root/go.sh | sh > ../host.console)
     OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0
     cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $g: 終了コードか端末の出力が違う"; rc=1; }
+    if runs "$g" | grep -q '^- '; then
+        # 生成器の作ったファイルすべて (入力も同じ名前で両方にある)
+        n=0
+        for f in $(cd "$d/host" && find . -type f); do
+            [ -f "$d/root/$f" ] || n=$((n + 1))
+            cmp -s "$d/host/$f" "$d/out/$f" || { echo "FAIL  $g: ${f#./}"; rc=1; }
+        done
+        [ "$rc" = 0 ] && echo "ok    $g ($n 個のファイル)"
+        return $rc
+    fi
     runs "$g" | { while read -r o args; do
         if cmp -s "$d/host/$o" "$d/out/$o"; then
             echo "ok    $g $args > $o ($(wc -c < "$d/host/$o") バイト)"

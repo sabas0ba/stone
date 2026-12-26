@@ -28,7 +28,7 @@ static int sametype(struct type *a, struct type *b, int ign)
     case TY_STRUCT: case TY_UNION: case TY_ENUM:
         return a->sd == b->sd;
     case TY_FUNC:
-        if (!sametype(a->base, b->base, 0) || a->variadic != b->variadic)
+        if (!sametype(a->base, b->base, 0) || a->variadic != b->variadic || a->memq != b->memq)
             return 0;
         for (p = a->params, q = b->params; p && q; p = p->next, q = q->next)
             if (!sametype(p->ty, q->ty, 1))
@@ -62,6 +62,11 @@ static struct type *refto(struct type *t)
 
 /* ==== 有効範囲 ==== */
 
+static int istypesym(struct sym *s)
+{
+    return s && (s->kind == SY_TYPEDEF || (cxx && s->kind == SY_TAG));
+}
+
 /* 有効範囲 sc にある n の宣言。変数・関数・typedef を先に，無ければタグを
  * 返す (C++98 3.3.7: 同じ範囲ではタグが隠れる)。tagonly はタグだけを探す */
 static struct sym *lookup_in(struct scope *sc, struct name *n, int tagonly)
@@ -85,6 +90,12 @@ static struct sym *lookup_ns(struct scope *sc, struct name *n, int tagonly)
 {
     struct sym *s = lookup_in(sc, n, tagonly);
     struct usingns *u;
+    if (!s && sc->kind == SCP_CLASS) {
+        i64 off;
+        struct type *in;
+        s = lookup_class(sc->cls, n, &off, &in);    /* 基底の中 */
+        return tagonly && s && !istypesym(s) ? 0 : s;
+    }
     for (u = sc->usings; u && !s; u = u->next)
         s = lookup_in(u->ns, n, tagonly);
     return s;
@@ -112,11 +123,6 @@ static struct sym *ordof(struct name *n)
 static struct sym *tagof(struct name *n)
 {
     return cxx ? lookup(n, 1) : n->tag;
-}
-
-static int istypesym(struct sym *s)
-{
-    return s && (s->kind == SY_TYPEDEF || (cxx && s->kind == SY_TAG));
 }
 
 /* 位置 i から [::] 名前 (:: 名前)* を読む。最後の名前の記号を返し，*end に
@@ -272,6 +278,8 @@ static char *scope_key(struct scope *sc)
     return k.out.p ? k.out.p : xstrdup("");
 }
 
+static int memq;                /* 符号化しているメンバ関数の修飾 */
+
 /* 有効範囲 sc の名前 n */
 static void mang_name(struct mangler *m, struct scope *sc, struct name *n, int local)
 {
@@ -285,7 +293,7 @@ static void mang_name(struct mangler *m, struct scope *sc, struct name *n, int l
         mang_src(m, n);
         return;
     }
-    bputs(&m->out, "N");
+    bputs(&m->out, memq & Q_CONST ? "NK" : "N");
     mang_scope(m, sc);
     if (local)
         bputs(&m->out, "L");
@@ -413,6 +421,21 @@ static char *mangle(struct sym *s)
     struct name *n = s->name;
     struct scope *sc = s->sc;
     int local = s->sclass == SC_STATIC && sc && sc->kind != SCP_CLASS;
+    if (s->isctor || s->isdtor || s->isconv) {
+        memset(&m, 0, sizeof m);
+        bputs(&m.out, "_ZN");
+        if (s->ty->memq & Q_CONST)
+            bputs(&m.out, "K");
+        mang_scope(&m, sc);
+        if (s->isconv) {
+            bputs(&m.out, "cv");
+            mang_type(&m, s->ty->base);
+        } else
+            bputs(&m.out, s->isctor ? "C1" : s->isdeleting ? "D0" : "D1");
+        bputs(&m.out, "E");
+        mang_params(&m, s->ty);
+        return m.out.p;
+    }
     memset(&m, 0, sizeof m);
     if (s->externc)
         return n->s;
@@ -421,17 +444,18 @@ static char *mangle(struct sym *s)
     if (sc == globscope && s->kind == SY_FUNC && strcmp(n->s, "main") == 0)
         return n->s;
     bputs(&m.out, "_Z");
+    memq = s->kind == SY_FUNC ? s->ty->memq : 0;
     if (strncmp(n->s, "operator", 8) == 0 && !isidc((unsigned char)n->s[8])) {
         /* 名前を演算子の符号に置き換えて出す */
         struct param *p;
         const char *op = n->s + 8;
-        int k = sc && sc->kind == SCP_CLASS;
+        int k = s->cls && !s->isstaticmem;
         for (p = s->ty->params; p; p = p->next)
             k++;
         if (*op == ' ')
             op++;
         if (sc && sc != globscope && !isstd(sc)) {
-            bputs(&m.out, "N");
+            bputs(&m.out, memq & Q_CONST ? "NK" : "N");
             mang_scope(&m, sc);
             bputs(&m.out, opcode(op, k));
             bputs(&m.out, "E");
@@ -444,7 +468,19 @@ static char *mangle(struct sym *s)
         }
     } else
         mang_name(&m, sc, n, local);
+    memq = 0;
     if (s->kind == SY_FUNC)
         mang_params(&m, s->ty);
+    return m.out.p;
+}
+
+/* 型 t に付く特別な記号 (仮想関数表など) の名前 */
+static char *mangle_special(const char *prefix, struct type *t)
+{
+    struct mangler m;
+    memset(&m, 0, sizeof m);
+    bputs(&m.out, "_Z");
+    bputs(&m.out, prefix);
+    mang_type(&m, unqual(t));
     return m.out.p;
 }

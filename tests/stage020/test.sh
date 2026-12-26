@@ -17,7 +17,7 @@
 #      出すこと
 #   9. GCC 7.5.0 の生成器が使う C の単位を訳し，組んだ libiberty が stone の
 #      OS の上でホストと同じ結果を出すこと
-#  10. (G1) ncc2 が訳した C++ の出力と記号の名前がホストの g++ と一致し，
+#  10. ncc2 が訳した C++ の出力と記号の名前がホストの g++ と一致し，
 #      生成器が stone の OS の上でホストと同じものを作ること
 #
 # 6 は Linux の単位 (tools/linux19.sh pre)，9 は GCC 7.5.0 の基準 (tools/gcc7.sh)
@@ -216,7 +216,7 @@ else
     echo "skip ホストの g++ が無い (HOSTCXX)。**この節は検査していない**"
 fi
 
-section "ncc2: C++ (クラスを使わない部分。docs/stage020-cxx.md 6 章の G1)"
+section "ncc2: C++ (docs/stage020-cxx.md 6 章の G1・G2)"
 
 # 試験の C++ と期待は，ホストの g++ があれば組んで比べる。ncc2 は stone の
 # ものとホスト版が同じ .s を出すことを上で見ているので，ホスト版を使う
@@ -225,6 +225,11 @@ if [ -n "$hostcc" ] && command -v "${HOSTCXX:-g++}" > /dev/null 2>&1; then
     r=$?
     sed 's/^/   /' "$out/cxx.log"
     report $r "cxx: 素の実行環境で走らせた出力がホストの g++ と一致する"
+    sh tools/ncc20.sh lib "$out/clib" > "$out/cxxos.log" 2>&1 \
+        && sh tools/ncc20.sh os "$out/clib" tests/stage020/libc/*.cc >> "$out/cxxos.log" 2>&1
+    r=$?
+    sed 's/^/   /' "$out/cxxos.log"
+    report $r "cxx: stone の OS で走らせた出力がホストの g++ と一致する (クラス・new・大域の構築と解体)"
     if "${HOSTCXX:-g++}" -m32 -S -o /dev/null -x c++ /dev/null 2> /dev/null; then
         sh tools/ncc20.sh names > "$out/names.log" 2>&1
         r=$?
@@ -251,7 +256,8 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
     # まだ訳せない単位が残るので，終了コードは見ず，要る単位の結合で確かめる
     sh tools/gen20.sh objs cxx > "$out/objs-cxx.txt" 2>&1 || true
     echo "   訳せた C++ の単位: $(grep -c '	ok	' "$out/objs-cxx.txt") / $(grep -c . "$out/objs-cxx.txt")"
-    sh tools/gen20.sh run gengenrtl genchecksum genhooks > "$out/gens.log" 2>&1
+    sh tools/gen20.sh run gengenrtl genchecksum genhooks gengtype \
+        > "$out/gens.log" 2>&1
     r=$?
     sed 's/^/   /' "$out/gens.log"
     report $r "gen: 生成器を stone の OS で走らせた出力が，ホストの g++ で組んだものと一致する"
