@@ -101,5 +101,5 @@ int main(void)
     fputs("unflushed", f);
     f = freopen("g.txt", "w", stdout);
     printf("to g\n");
-    return f == 0;
+    return f == 0 || fclose(stdout) != 0;
 }

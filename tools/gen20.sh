@@ -7,6 +7,8 @@
 #   gen20.sh objs <c|cxx>    その単位をホスト版の ncc2 と nas1 で .o にし，表を出す
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
+#   gen20.sh run <genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
+#                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
 #                        gcc で組んだものと比べる
 #
@@ -166,6 +168,57 @@ link() {
         "$work/libiberty.a" "$work/lib/libc30.a" || die "結合できない: $1"
 }
 
+# 生成器ごとの走らせ方 (GCC の Makefile と同じ引数)。1 行が 1 回の走行で，
+# 「出力の名前 引数...」。入力のファイルは inputs が根に写す
+runs() {
+    case "$1" in
+    gengenrtl) echo 'genrtl.h' ;;
+    gencheck) echo 'tree-check.h' ;;
+    genhooks)
+        echo 'target-hooks-def.h "Target Hook"'
+        echo 'c-target-hooks-def.h "C Target Hook"'
+        echo 'common-target-hooks-def.h "Common Target Hook"'
+        echo 'tm.texi -d tm.texi.in' ;;
+    genchecksum) echo 'cc1-checksum.c genhooks.c tm.texi.in' ;;
+    *) die "走らせ方を決めていない生成器: $1" ;;
+    esac
+}
+
+inputs() {
+    case "$1" in
+    genhooks) cp "$src/gcc/doc/tm.texi.in" "$2/" ;;
+    genchecksum) cp "$src/gcc/doc/tm.texi.in" "$src/gcc/genhooks.c" "$2/" ;;
+    esac
+}
+
+# 生成器を stone の OS の上で走らせ，host の g++ で組んだものの出力と比べる
+run() {
+    g=$1
+    d="$work/run/$g"
+    rm -rf "$d"
+    mkdir -p "$d/root" "$d/host"
+    link "build/$g"
+    cp "$work/bin/$g" "$d/root/"
+    inputs "$g" "$d/root"
+    inputs "$g" "$d/host"
+    runs "$g" | while read -r o args; do
+        echo "$g $args > $o"
+        echo "echo \"rc $o \$?\""
+    done > "$d/root/go.sh"
+    (cd "$d/host" && sed "s|^$g |$ref/obj/gcc/build/$g |" ../root/go.sh | sh > ../host.console)
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0
+    cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $g: 終了コードか端末の出力が違う"; rc=1; }
+    runs "$g" | { while read -r o args; do
+        if cmp -s "$d/host/$o" "$d/out/$o"; then
+            echo "ok    $g $args > $o ($(wc -c < "$d/host/$o") バイト)"
+        else
+            echo "FAIL  $g $args > $o"
+            rc=1
+        fi
+    done; exit $rc; }
+}
+
 iberty() {
     d="$work/iberty"
     rm -rf "$d"
@@ -195,5 +248,10 @@ obj1) obj1 "$@" ;;
 objs) objs "$1" ;;
 iberty) iberty ;;
 link) link "$1" ;;
-*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | link <build/genX> | iberty}" >&2; exit 2 ;;
+run)
+    rc=0
+    for g in "$@"; do run "$g" || rc=1; done
+    exit $rc
+    ;;
+*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | link <build/genX> | run <genX>... | iberty}" >&2; exit 2 ;;
 esac
