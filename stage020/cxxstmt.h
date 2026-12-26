@@ -62,7 +62,11 @@ static struct node *mkfuncname1(struct node *n)
     struct sym *s = n->sym ? next_overload(n->sym, 0) : 0;
     if (!s)
         error_tok(tok(), "宣言されていない名前", n->lname ? n->lname->s : 0);
-    if (next_overload(n->sym, s))
+    if (n->targs)
+        s = explicit_fn(n);
+    else if (next_overload(n->sym, s))
+        s = 0;
+    if (!s || s->kind == SY_TEMPLATE)
         perr("多重定義された関数のどれを指すか決まらない");
     s = real_sym(s);
     if (s->cls && !s->isstaticmem)
@@ -265,6 +269,8 @@ static void in_initfn(struct sym **savefn, int *savelevel)
         initfn->body = mkstmt(S_BLOCK);
         inittail = &initfn->body->a;
     }
+    if (initfn->emitted)
+        perr("動的な初期化が，まとめる関数を出した後に増えた");
     *savefn = curfn;
     *savelevel = level;
     if (!curfn) {
@@ -396,16 +402,14 @@ static struct node *cxx_static_init(struct sym *s)
     return st;
 }
 
-/* 動的な初期化があれば，それを走らせる関数を .init_array に置く */
-static void finish_globals(void)
+/* 動的な初期化があれば，それをまとめる関数を出力の対象にする。具体化で増える
+ * ことがあるので，ほかの関数をすべて出した後に呼ぶ。足せば 1 */
+static int finish_globals(void)
 {
-    struct toplevel_asm *a;
-    if (!initfn || !initfn->body->a)
-        return;
+    if (!initfn || !initfn->body->a || initfn->referenced)
+        return 0;
     *gtail = initfn;
     gtail = &initfn->gnext;
-    a = xmalloc(sizeof(struct toplevel_asm));
-    a->text = xstrdup("\t.section .init_array,\"aw\"\n\t.balign 4\n\t.word _GLOBAL__sub_I\n\t.text");
-    *tlasmtail = a;
-    tlasmtail = &a->next;
+    initfn->referenced = 1;
+    return 1;
 }

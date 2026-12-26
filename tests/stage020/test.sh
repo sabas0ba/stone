@@ -4,12 +4,12 @@
 # G0 の 1: ncc2 (ncc1 の新しい世代) の C と浮動小数点を見る。
 #
 #   1. sf1.h と sfdec1.h がホストの FPU・strtod とビット単位で一致すること
-#   2. cc15at で組んだ ncc2 が stone の OS (kernel32) の上で走り，libsf1 と
-#      試験の C を訳せること
+#   2. stone で組んだ ncc2 (cc15at で組んだ種に ncc2 自身を訳させたもの) が
+#      stone の OS (kernel32) の上で走り，libsf1 と試験の C を訳せること
 #   3. 組んだものが QEMU の上でホストの gcc と同じ出力を出すこと
 #      (tests/stage020/c と，C を壊していないことの確かめに tests/stage018/c)
 #   4. 扱わない形 (long double など) を止めること
-#   5. ホストの cc で組んだ ncc2 と同じ .s を出すこと
+#   5. ホストの cc で組んだ ncc2 と同じ .s を出すこと (試験の C と C++，ncc2 自身)
 #   6. Linux 5.4 の C の単位で，.s が ncc1 と変わらないこと
 #   7. psABI の libc (libc30) を stone の OS の上で組み，それと結合した試験が
 #      同じ OS の上で走って，ホストの libc と同じ出力とファイルを作ること
@@ -63,6 +63,16 @@ for f in tests/stage020/c/*.c tests/stage018/c/*.c; do
     cp "$f" "$cc/root/"
 done
 cp tests/stage018/c/abi.s "$cc/root/abi_asm.s"
+# C++ の試験の前処理はホストの cpp にさせる (stone の npp1 は C のもの)
+xtests=""
+if [ -n "$hostcc" ]; then
+    for f in tests/stage020/cxx/func.cc tests/stage020/cxx/names.cc tests/stage020/libc/*.cc; do
+        b=$(basename "$f" .cc)
+        "${HOSTCC:-gcc}" -E -x c++ -std=gnu++98 -undef -nostdinc -include stage020/predef-ncc2.h \
+            -isystem stage020/cxxrt1/include -isystem stage020/libc30/include \
+            -o "$cc/root/$b.i" "$f" && xtests="$xtests $b"
+    done
+fi
 # 止めるべき入力
 printf 'long double x = 1.0L;\n' > "$cc/root/bad_ld.c"
 printf 'long double f(long double a) { return a; }\n' > "$cc/root/bad_ldarg.c"
@@ -87,6 +97,10 @@ bads="bad_ld bad_ldarg bad_mod bad_ptr bad_suffix"
         echo "nas1 -o $b.o $b.s"
         echo "nld1 -o $b.elf start.o libc.o libsf1.o $b.o$extra"
         echo "echo \"rc $b.link \$?\""
+    done
+    for b in $xtests; do
+        echo "ncc2 -x c++ -o $b.s $b.i"
+        echo "echo \"rc $b.ncc \$?\""
     done
     for b in $bads; do
         echo "ncc2 -o $b.s $b.c"
@@ -134,6 +148,15 @@ if [ -n "$hostcc" ]; then
             && cmp -s "$out/host-$b.s" "$cc/out/$b.s"
         report $? "same: $b.s"
     done
+    for b in $xtests; do
+        grep -q "^rc $b.ncc 0\$" "$cc/out.console" \
+            && tmp/ncc2/host/ncc2 -x c++ -o "$out/host-$b.s" "$cc/root/$b.i" 2> /dev/null \
+            && cmp -s "$out/host-$b.s" "$cc/out/$b.s"
+        report $? "same: $b.s (C++)"
+    done
+    tmp/ncc2/host/ncc2 -o "$out/host-ncc2.s" tmp/build/ncc2.i 2> /dev/null \
+        && cmp -s "$out/host-ncc2.s" tmp/build/ncc2.s
+    report $? "same: ncc2.s (種が訳した ncc2 自身)"
 else
     echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
 fi
@@ -216,7 +239,7 @@ else
     echo "skip ホストの g++ が無い (HOSTCXX)。**この節は検査していない**"
 fi
 
-section "ncc2: C++ (docs/stage020-cxx.md 6 章の G1・G2)"
+section "ncc2: C++ (docs/stage020-cxx.md 6 章の G1〜G3)"
 
 # 試験の C++ と期待は，ホストの g++ があれば組んで比べる。ncc2 は stone の
 # ものとホスト版が同じ .s を出すことを上で見ているので，ホスト版を使う
@@ -229,7 +252,7 @@ if [ -n "$hostcc" ] && command -v "${HOSTCXX:-g++}" > /dev/null 2>&1; then
         && sh tools/ncc20.sh os "$out/clib" tests/stage020/libc/*.cc >> "$out/cxxos.log" 2>&1
     r=$?
     sed 's/^/   /' "$out/cxxos.log"
-    report $r "cxx: stone の OS で走らせた出力がホストの g++ と一致する (クラス・new・大域の構築と解体)"
+    report $r "cxx: stone の OS で走らせた出力がホストの g++ と一致する (クラス・new・大域の構築と解体・テンプレート)"
     if "${HOSTCXX:-g++}" -m32 -S -o /dev/null -x c++ /dev/null 2> /dev/null; then
         sh tools/ncc20.sh names > "$out/names.log" 2>&1
         r=$?
@@ -257,6 +280,7 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
     sh tools/gen20.sh objs cxx > "$out/objs-cxx.txt" 2>&1 || true
     echo "   訳せた C++ の単位: $(grep -c '	ok	' "$out/objs-cxx.txt") / $(grep -c . "$out/objs-cxx.txt")"
     sh tools/gen20.sh run gengenrtl genchecksum genhooks gengtype \
+        gencheck genmodes genconstants genenums genmddeps \
         > "$out/gens.log" 2>&1
     r=$?
     sed 's/^/   /' "$out/gens.log"

@@ -191,7 +191,8 @@ cxx1() {
 }
 
 # 出力が定義する関数の名前を g++ -m32 と比べる。基底として作る・壊す入口 (C2・D2)
-# は C1・D1 と同じものとし，動的な初期化をまとめる関数は比べない
+# は C1・D1 と同じものとし，動的な初期化をまとめる関数と，仮引数に
+# 依る式を実引数に持つ型の現れる名前 (3.2 章) は比べない
 names() {
     rc=0
     mkdir -p "$work/names"
@@ -204,7 +205,7 @@ names() {
         for f in "$b.g.s" "$b.s"; do
             sed -n 's/^[ \t]*\.type[ \t]*\([^,]*\),[ \t]*[@%]function.*/\1/p' "$f" \
                 | grep -v '^__x86\.\|^_GLOBAL_\|^_Z41__static_init' \
-                | sed 's/\([CD]\)2E/\11E/' | LC_ALL=C sort -u > "$f.names"
+                | sed 's/\([CD]\)2\([EI]\)/\11\2/' | grep -v 'IX[b-z][a-z]\|Iu[0-9]' | LC_ALL=C sort -u > "$f.names"
         done
         if diff -u "$b.g.s.names" "$b.s.names" > "$b.diff"; then
             echo "ok    names $(basename "$t") ($(wc -l < "$b.s.names"))"
