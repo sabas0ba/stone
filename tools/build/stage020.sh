@@ -4,6 +4,8 @@
 #
 #   ncc2s     ncc2 の種。cc15at で組んだもの
 #   ncc2      ncc1 (stage018) を引き継いだ C / C++ コンパイラ
+#   nas2      nas1 に，節の COMDAT group の出力を足したアセンブラ
+#   nld2      nld1 に，同じ名前の group を 1 つだけ残す処理を足したリンカ
 #
 # 2 段で組む。まず libc29 (stage019) と最前線の cc15at (stage015) で種 (ncc2s)
 # を組み，次に stone の OS の上で，種に libc30 と ncc2 自身を訳させる。
@@ -32,7 +34,7 @@ self20_run() {
     d=tmp/self20
     rm -rf "$d"
     mkdir -p "$d/root/s/libc30" "$d/root/s/cxxrt1" "$d/root/o"
-    cp tmp/build/npp1 tmp/build/nas1 tmp/build/nld1 tmp/build/nar1 "$d/root/"
+    cp tmp/build/npp1 tmp/build/nas2 tmp/build/nld2 tmp/build/nar1 "$d/root/"
     cp tmp/build/ncc2s "$d/root/ncc2"
     cp -r stage020/libc30/include stage020/libc30/src stage020/libc30/posix "$d/root/s/libc30/"
     cp stage020/cxxrt1/rt.c "$d/root/s/cxxrt1/"
@@ -45,18 +47,18 @@ self20_run() {
             o=o/$(echo "${f#s/}" | tr / _)
             case $f in
             *.s) o=${o%.s}_s.o
-                 echo "nas1 -o $o $f" ;;
+                 echo "nas2 -o $o $f" ;;
             *)   o=${o%.c}.o
                  echo "npp1 -E -undef -nostdinc -x c -include /s/predef-ncc2.h -I/s -I/s/libc30/include -o ${o%.o}.i $f"
                  echo "ncc2 -o ${o%.o}.s ${o%.o}.i"
-                 echo "nas1 -o $o ${o%.o}.s" ;;
+                 echo "nas2 -o $o ${o%.o}.s" ;;
             esac
             echo "echo \"rc $o \$?\""
             [ "$f" = s/ncc2.c ] || objs="$objs $o"
         done
         echo "nar1 rcs o/libc30.a$objs"
         echo 'echo "rc o/libc30.a $?"'
-        echo 'nld1 -T s/app30.lds -o o/ncc2 o/libc30_posix_crt0_s.o o/ncc2.o o/libc30.a'
+        echo 'nld2 -T s/app30.lds -o o/ncc2 o/libc30_posix_crt0_s.o o/ncc2.o o/libc30.a'
         echo 'echo "rc o/ncc2 $?"'
     } > "$d/root/go.sh"
     OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$d/root" "$d/out" || return 1
@@ -76,18 +78,27 @@ build_stage020() {
            tmp/build/l29_*.o tmp/build/rt64.o tmp/build/rtfp.o \
            tools/ld18.sh \
         -- prog20_run ncc2s ncc2 stage020/sf1.h stage020/sfdec1.h stage020/cxx*.h || return 1
+    for p in nas2 nld2; do
+        step $p $p \
+            -- stage020/$p.c \
+               stage019/libc29/include/*.h stage019/libc29/include/sys/*.h \
+               tmp/build/pp16.bin tmp/build/cc15at.bin tmp/build/ld18.bin \
+               tmp/build/l29_*.o tmp/build/rt64.o tmp/build/rtfp.o \
+               tools/ld18.sh \
+            -- prog20_run $p $p || return 1
+    done
     step ncc2 ncc2 ncc2.i ncc2.s \
         -- stage020/*.c stage020/*.h stage020/app30.lds stage020/cxxrt1/rt.c \
            stage020/libc30/include/*.h stage020/libc30/include/sys/*.h \
            stage020/libc30/src/*.[cs] stage020/libc30/posix/*.[cs] \
-           tmp/build/ncc2s tmp/build/npp1 tmp/build/nas1 tmp/build/nld1 tmp/build/nar1 \
+           tmp/build/ncc2s tmp/build/npp1 tmp/build/nas2 tmp/build/nld2 tmp/build/nar1 \
            tmp/build/sh2.bin tmp/build/kernel32.bin tools/os18.sh tools/sfs4.sh \
         -- self20_run || return 1
 }
 
 do_stage020() {
     # shellcheck disable=SC2046
-    run_stage stage020 ncc2s ncc2 \
+    run_stage stage020 ncc2s nas2 nld2 ncc2 \
         -- $(find stage020 -type f ! -name '*.license' | LC_ALL=C sort) \
            tmp/build/stage019.stamp tools/build/stage020.sh tools/bundle.sh \
            tools/ld18.sh

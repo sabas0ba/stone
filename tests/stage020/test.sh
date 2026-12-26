@@ -54,7 +54,7 @@ report $? "build: ncc2 が OS の実行形式 (ELF) として組まれている"
 
 cc="$out/cc"
 mkdir -p "$cc/root"
-cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas1 tmp/build/nld1 "$cc/root/"
+cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas2 tmp/build/nld2 "$cc/root/"
 cp tests/stage018/rt/start.s tests/stage018/rt/libc.c "$cc/root/"
 cp stage020/libsf1.c stage020/sf1.h "$cc/root/"
 ctests=""
@@ -81,21 +81,21 @@ printf 'char *f(double a) { return (char *)a; }\n' > "$cc/root/bad_ptr.c"
 printf 'double x = 1.5q;\n' > "$cc/root/bad_suffix.c"
 bads="bad_ld bad_ldarg bad_mod bad_ptr bad_suffix"
 {
-    echo 'nas1 -o start.o start.s'
+    echo 'nas2 -o start.o start.s'
     echo 'ncc2 -o libc.s libc.c'
-    echo 'nas1 -o libc.o libc.s'
+    echo 'nas2 -o libc.o libc.s'
     echo 'npp1 -E -undef -nostdinc -x c -o libsf1.i libsf1.c'
     echo 'ncc2 -o libsf1.s libsf1.i'
     echo 'echo "rc libsf1 $?"'
-    echo 'nas1 -o libsf1.o libsf1.s'
-    echo 'nas1 -o abi_asm.o abi_asm.s'
+    echo 'nas2 -o libsf1.o libsf1.s'
+    echo 'nas2 -o abi_asm.o abi_asm.s'
     for b in $ctests; do
         extra=""
         [ "$b" = abi ] && extra=" abi_asm.o"
         echo "ncc2 -o $b.s $b.c"
         echo "echo \"rc $b.ncc \$?\""
-        echo "nas1 -o $b.o $b.s"
-        echo "nld1 -o $b.elf start.o libc.o libsf1.o $b.o$extra"
+        echo "nas2 -o $b.o $b.s"
+        echo "nld2 -o $b.elf start.o libc.o libsf1.o $b.o$extra"
         echo "echo \"rc $b.link \$?\""
     done
     for b in $xtests; do
@@ -165,7 +165,7 @@ section "libc30: stone の OS の上で組み，その上で走らせる"
 
 lc="$out/lc"
 mkdir -p "$lc/root/s/libc30"
-cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas1 tmp/build/nld1 tmp/build/nar1 "$lc/root/"
+cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas2 tmp/build/nld2 tmp/build/nar1 "$lc/root/"
 cp -r stage020/libc30/include stage020/libc30/src stage020/libc30/posix "$lc/root/s/libc30/"
 cp stage020/libsf1.c stage020/sf1.h stage020/sfdec1.h stage020/app30.lds stage020/predef-ncc2.h "$lc/root/s/"
 mkdir -p "$lc/root/s/cxxrt1"
@@ -179,11 +179,11 @@ ltests=""
         s/libc30/src/*.s s/libc30/posix/*.s | grep -v src/morecore); do
         o=$(echo "${f#s/}" | tr / _)
         case $f in
-        *.s) o=o/${o%.s}_s.o; echo "nas1 -o $o $f" ;;
+        *.s) o=o/${o%.s}_s.o; echo "nas2 -o $o $f" ;;
         *)  o=o/${o%.c}.o
             echo "npp1 -E -undef -nostdinc -x c -include /s/predef-ncc2.h -I/s -I/s/libc30/include -o ${o%.o}.i $f"
             echo "ncc2 -o ${o%.o}.s ${o%.o}.i"
-            echo "nas1 -o $o ${o%.o}.s" ;;
+            echo "nas2 -o $o ${o%.o}.s" ;;
         esac
         echo "echo \"rc $o \$?\""
         objs="$objs $o"
@@ -196,8 +196,8 @@ ltests=""
         cp "$f" "$lc/root/s/$b.c"
         echo "npp1 -E -undef -nostdinc -x c -include /s/predef-ncc2.h -I/s/libc30/include -o o/$b.i s/$b.c"
         echo "ncc2 -o o/$b.s o/$b.i"
-        echo "nas1 -o o/$b.o o/$b.s"
-        echo "nld1 -T s/app30.lds -o o/$b.elf o/libc30_posix_crt0_s.o o/$b.o o/libc30.a"
+        echo "nas2 -o o/$b.o o/$b.s"
+        echo "nld2 -T s/app30.lds -o o/$b.elf o/libc30_posix_crt0_s.o o/$b.o o/libc30.a"
         echo "echo \"rc $b.elf \$?\""
         echo "mkdir r_$b"
         echo "cd r_$b"
@@ -253,6 +253,10 @@ if [ -n "$hostcc" ] && command -v "${HOSTCXX:-g++}" > /dev/null 2>&1; then
     r=$?
     sed 's/^/   /' "$out/cxxos.log"
     report $r "cxx: stone の OS で走らせた出力がホストの g++ と一致する (クラス・new・大域の構築と解体・テンプレート)"
+    sh tools/ncc20.sh comdat "$out/clib" > "$out/comdat.log" 2>&1
+    r=$?
+    sed 's/^/   /' "$out/comdat.log"
+    report $r "comdat: 2 つの単位に重なる関数・表・変数が，結合の後に 1 つずつ残る"
     if "${HOSTCXX:-g++}" -m32 -S -o /dev/null -x c++ /dev/null 2> /dev/null; then
         sh tools/ncc20.sh names > "$out/names.log" 2>&1
         r=$?

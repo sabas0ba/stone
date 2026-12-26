@@ -1,7 +1,7 @@
 #!/bin/sh
 # ncc2 の試験の駆動 (docs/stage020-cxx.md 5 章)。
 #
-#   ncc20.sh host                    ncc2・nas1・nld1・nar1 をホストの cc で組む (tmp/ncc2/host/)
+#   ncc20.sh host                    ncc2・nas2・nld2・nar1 をホストの cc で組む (tmp/ncc2/host/)
 #   ncc20.sh sf [<組の数>]           sf1.h と sfdec1.h をホストの FPU・strtod と突き合わせる
 #   ncc20.sh expect [<test.c>...]    ホストの gcc で試験を組んで走らせ，期待 (.expect) を作る
 #   ncc20.sh check [<test.c>...]     ホスト版で組み，QEMU で走らせて .expect と比べる
@@ -17,6 +17,7 @@
 #                                    libc30 と C++ の試験を stone の OS で走らせ，ホストの libc
 #                                    の出力・作ったファイルと比べる (既定は
 #                                    tests/stage020/libc/*.c{,c})。カーネルは OS18_KERNEL
+#   ncc20.sh comdat <libの出力>      2 つの単位に重なる定義が 1 つずつ残ることを見る
 #   ncc20.sh same <file.i>...        ncc1 と ncc2 の .s がバイト単位で同じかを見る
 #
 # 試験の C の書き方は tools/ncc18.sh と同じ (前処理器の指令を使わない)。
@@ -39,10 +40,10 @@ die() { echo "ncc20.sh: $*" >&2; exit 1; }
 build_host() {
     mkdir -p "$h"
     # shellcheck disable=SC2086
-    for p in stage018/nas1 stage018/nld1 stage018/nar1 stage018/ncc1 stage020/ncc2; do
+    for p in stage018/nar1 stage018/ncc1 stage020/ncc2 stage020/nas2 stage020/nld2; do
         "$HOSTCC" $cflags -o "$h/${p#*/}" "$p.c" || die "組めない: $p.c"
     done
-    echo "built $h/{nas1,nld1,nar1,ncc1,ncc2}" >&2
+    echo "built $h/{nas2,nld2,nar1,ncc1,ncc2}" >&2
 }
 
 sf() {
@@ -82,12 +83,12 @@ expect() {
 runtime() {
     d="$work/rt"
     mkdir -p "$d"
-    "$h/nas1" -o "$d/start.o" tests/stage018/rt/start.s
+    "$h/nas2" -o "$d/start.o" tests/stage018/rt/start.s
     "$h/ncc2" -o "$d/libc.s" tests/stage018/rt/libc.c
-    "$h/nas1" -o "$d/libc.o" "$d/libc.s"
+    "$h/nas2" -o "$d/libc.o" "$d/libc.s"
     "$HOSTCC" -E -std=gnu89 -undef -nostdinc -Istage020 -o "$d/libsf1.i" stage020/libsf1.c
     "$h/ncc2" -o "$d/libsf1.s" "$d/libsf1.i"
-    "$h/nas1" -o "$d/libsf1.o" "$d/libsf1.s"
+    "$h/nas2" -o "$d/libsf1.o" "$d/libsf1.s"
 }
 
 check1() {
@@ -95,9 +96,9 @@ check1() {
     b=$(basename "$t" .c)
     d="$work/c/$b"
     mkdir -p "$d"
-    if ! { "$h/ncc2" -o "$d/t.s" "$t" && "$h/nas1" -o "$d/t.o" "$d/t.s" \
-        && { [ ! -f "${t%.c}.s" ] || "$h/nas1" -o "$d/asm.o" "${t%.c}.s"; } \
-        && "$h/nld1" -o "$d/t.elf" "$work/rt/start.o" "$work/rt/libc.o" \
+    if ! { "$h/ncc2" -o "$d/t.s" "$t" && "$h/nas2" -o "$d/t.o" "$d/t.s" \
+        && { [ ! -f "${t%.c}.s" ] || "$h/nas2" -o "$d/asm.o" "${t%.c}.s"; } \
+        && "$h/nld2" -o "$d/t.elf" "$work/rt/start.o" "$work/rt/libc.o" \
             "$work/rt/libsf1.o" "$d/t.o" $([ ! -f "${t%.c}.s" ] || echo "$d/asm.o"); } \
         > "$d/log" 2>&1; then
         echo "FAIL  $b (組めない: $d/log)"
@@ -130,7 +131,7 @@ cc1() {
     # shellcheck disable=SC2086
     "$HOSTCC" -E $lang -undef -nostdinc -include stage020/predef-ncc2.h \
         -Istage020 -Istage020/libc30/include -o "${2%.o}.i" "$1" \
-        && "$h/ncc2" $flag -o "${2%.o}.s" "${2%.o}.i" && "$h/nas1" -o "$2" "${2%.o}.s"
+        && "$h/ncc2" $flag -o "${2%.o}.s" "${2%.o}.i" && "$h/nas2" -o "$2" "${2%.o}.s"
 }
 
 lib() {
@@ -139,7 +140,7 @@ lib() {
     for f in $(libc_srcs); do
         o="$1/$(echo "${f#stage020/}" | tr / _)"
         case "$f" in
-        *.s) "$h/nas1" -o "${o%.s}_s.o" "$f" ;;
+        *.s) "$h/nas2" -o "${o%.s}_s.o" "$f" ;;
         *) cc1 "$f" "${o%.c}.o" ;;
         esac || die "組めない: $f"
     done
@@ -158,7 +159,7 @@ app() {
         objs="$objs $o"
     done
     # shellcheck disable=SC2086
-    "$h/nld1" -T stage020/app30.lds -o "$out" "$l/libc30_posix_crt0_s.o" $objs "$l/libc30.a" || die "結合できない: $out"
+    "$h/nld2" -T stage020/app30.lds -o "$out" "$l/libc30_posix_crt0_s.o" $objs "$l/libc30.a" || die "結合できない: $out"
 }
 
 # C++ の試験 (cstdio を使わず printf だけを宣言する) を素の実行環境で走らせ，
@@ -173,8 +174,8 @@ cxx1() {
     rc=0
     "$d/host" > "$d/expect" || rc=$?
     echo "rc $rc" >> "$d/expect"
-    if ! { "$h/ncc2" -x c++ -o "$d/t.s" "$t" && "$h/nas1" -o "$d/t.o" "$d/t.s" \
-        && "$h/nld1" -o "$d/t.elf" "$work/rt/start.o" "$work/rt/libc.o" \
+    if ! { "$h/ncc2" -x c++ -o "$d/t.s" "$t" && "$h/nas2" -o "$d/t.o" "$d/t.s" \
+        && "$h/nld2" -o "$d/t.elf" "$work/rt/start.o" "$work/rt/libc.o" \
             "$work/rt/libsf1.o" "$d/t.o"; } > "$d/log" 2>&1; then
         echo "FAIL  $b (組めない: $(head -n 1 "$d/log"))"
         return 1
@@ -249,6 +250,24 @@ os() {
     return $rc
 }
 
+comdat() {
+    d="$work/comdat"
+    rm -rf "$d"
+    mkdir -p "$d/root"
+    set -- "$1" tests/stage020/comdat/a.cc tests/stage020/comdat/b.cc
+    "$HOSTCXX" -std=gnu++98 -w -funsigned-char -fno-exceptions -fno-rtti -o "$d/host" "$2" "$3" \
+        || die "ホストで組めない: tests/stage020/comdat"
+    "$d/host" > "$d/host.out"
+    app "$1" "$d/root/t" "$2" "$3"
+    rm -f "$d"/root/t.*
+    echo t > "$d/root/boot"
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    n=$(grep -a -o 'COMDAT-1' "$d/root/t" | wc -l)
+    [ "$n" -eq 1 ] || { echo "FAIL  comdat (重なる定義が $n 個残った)"; return 1; }
+    diff -u "$d/host.out" "$d/out.console" || { echo "FAIL  comdat"; return 1; }
+    echo "ok    comdat"
+}
+
 # Linux の単位などで，C の出力を ncc1 から変えていないことを見る
 same() {
     rc=0
@@ -291,9 +310,10 @@ names) names "$@" ;;
 lib) lib "$1" ;;
 app) app "$@" ;;
 os) os "$@" ;;
+comdat) comdat "$1" ;;
 same) same "$@" ;;
 *)
-    echo "usage: ncc20.sh {host | sf [<n>] | expect [<test.c>...] | check [<test.c>...] | cxx [<test.cc>...] | names [<test.cc>...] | lib <dir> | app <lib> <out> <c>... | os <lib> [<test.c>...] | same <file.i>...}" >&2
+    echo "usage: ncc20.sh {host | sf [<n>] | expect [<test.c>...] | check [<test.c>...] | cxx [<test.cc>...] | names [<test.cc>...] | lib <dir> | app <lib> <out> <c>... | os <lib> [<test.c>...] | comdat <lib> | same <file.i>...}" >&2
     exit 2
     ;;
 esac
