@@ -6,6 +6,9 @@
 #   ncc20.sh expect [<test.c>...]    ホストの gcc で試験を組んで走らせ，期待 (.expect) を作る
 #   ncc20.sh check [<test.c>...]     ホスト版で組み，QEMU で走らせて .expect と比べる
 #                                    (既定は tests/stage020/c/*.c と tests/stage018/c/*.c)
+#   ncc20.sh cxx [<test.cc>...]      C++ の試験をホストの g++ と比べる (既定は
+#                                    tests/stage020/cxx/*.cc のうち見出しを読まないもの)
+#   ncc20.sh names [<test.cc>...]    定義する関数の名前を g++ -m32 と比べる
 #   ncc20.sh lib <出力>              ホスト版の道具で libc30・libsf1・cxxrt1 を組み，書庫
 #                                    <出力>/libc30.a にする
 #   ncc20.sh app <libの出力> <出力> <file.c>...
@@ -27,6 +30,7 @@ cd "$repo_root"
 work=tmp/ncc2
 h="$work/host"
 HOSTCC=${HOSTCC:-gcc}
+HOSTCXX=${HOSTCXX:-g++}
 cflags='-std=c89 -pedantic -Wno-long-long -Wall -Wextra -Werror -O1'
 jobs=${STONE_NCC20_JOBS:-$(nproc)}
 
@@ -151,6 +155,59 @@ app() {
     "$h/nld1" -T stage020/app30.lds -o "$out" "$l/libc30_posix_crt0_s.o" $objs "$l/libc30.a" || die "結合できない: $out"
 }
 
+# C++ の試験 (cstdio を使わず printf だけを宣言する) を素の実行環境で走らせ，
+# ホストの g++ と出力を比べる
+cxx1() {
+    t=$1
+    b=$(basename "$t" .cc)
+    d="$work/cxx/$b"
+    mkdir -p "$d"
+    "$HOSTCXX" -std=gnu++98 -w -funsigned-char -fno-exceptions -fno-rtti -o "$d/host" "$t" \
+        || die "ホストで組めない: $t"
+    rc=0
+    "$d/host" > "$d/expect" || rc=$?
+    echo "rc $rc" >> "$d/expect"
+    if ! { "$h/ncc2" -x c++ -o "$d/t.s" "$t" && "$h/nas1" -o "$d/t.o" "$d/t.s" \
+        && "$h/nld1" -o "$d/t.elf" "$work/rt/start.o" "$work/rt/libc.o" \
+            "$work/rt/libsf1.o" "$d/t.o"; } > "$d/log" 2>&1; then
+        echo "FAIL  $b (組めない: $(head -n 1 "$d/log"))"
+        return 1
+    fi
+    rc=0
+    sh tools/env.sh qemu "$d/t.elf" < /dev/null > "$d/out" 2>&1 || rc=$?
+    echo "rc $rc" >> "$d/out"
+    if diff -u "$d/expect" "$d/out" > "$d/diff"; then
+        echo "ok    $b"
+    else
+        echo "FAIL  $b ($d/diff)"
+        return 1
+    fi
+}
+
+# 出力が定義する関数の名前を g++ -m32 と比べる
+names() {
+    rc=0
+    mkdir -p "$work/names"
+    [ $# -gt 0 ] || set -- $(grep -L '#include' tests/stage020/cxx/*.cc)
+    for t in "$@"; do
+        b="$work/names/$(basename "$t" .cc)"
+        "$HOSTCXX" -m32 -std=gnu++98 -w -funsigned-char -fno-exceptions -fno-rtti -S -o "$b.g.s" "$t" \
+            || die "g++ -m32 が訳せない: $t"
+        "$h/ncc2" -x c++ -o "$b.s" "$t" || { echo "FAIL  names $t"; rc=1; continue; }
+        for f in "$b.g.s" "$b.s"; do
+            sed -n 's/^[ \t]*\.type[ \t]*\([^,]*\),[ \t]*[@%]function.*/\1/p' "$f" \
+                | grep -v '^__x86\.' | LC_ALL=C sort -u > "$f.names"
+        done
+        if diff -u "$b.g.s.names" "$b.s.names" > "$b.diff"; then
+            echo "ok    names $(basename "$t") ($(wc -l < "$b.s.names"))"
+        else
+            echo "FAIL  names $(basename "$t") ($b.diff)"
+            rc=1
+        fi
+    done
+    return $rc
+}
+
 os() {
     l=$1
     shift
@@ -211,12 +268,19 @@ check)
     runtime
     tests "$@" | xargs -P "$jobs" -n 1 sh tools/ncc20.sh check1
     ;;
+cxx1) cxx1 "$1" ;;
+cxx)
+    runtime
+    [ $# -gt 0 ] || set -- $(grep -L '#include\|走らせない' tests/stage020/cxx/*.cc)
+    printf '%s\n' "$@" | xargs -P "$jobs" -n 1 sh tools/ncc20.sh cxx1
+    ;;
+names) names "$@" ;;
 lib) lib "$1" ;;
 app) app "$@" ;;
 os) os "$@" ;;
 same) same "$@" ;;
 *)
-    echo "usage: ncc20.sh {host | sf [<n>] | expect [<test.c>...] | check [<test.c>...] | lib <dir> | app <lib> <out> <c>... | os <lib> [<test.c>...] | same <file.i>...}" >&2
+    echo "usage: ncc20.sh {host | sf [<n>] | expect [<test.c>...] | check [<test.c>...] | cxx [<test.cc>...] | names [<test.cc>...] | lib <dir> | app <lib> <out> <c>... | os <lib> [<test.c>...] | same <file.i>...}" >&2
     exit 2
     ;;
 esac

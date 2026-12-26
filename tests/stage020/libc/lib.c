@@ -182,12 +182,14 @@ static void memory(void)
 
 static void bye1(void) { printf("bye 1\n"); }
 static void bye2(void) { printf("bye 2\n"); }
+static void bye3(void) { fprintf(stderr, ""); if (fflush(stdout) != 0) printf("flush\n"); }
 
 int main(int argc, char **argv)
 {
     printf("args %d %s\n", argc, argc > 1 ? argv[1] : "-");
     atexit(bye1);
     atexit(bye2);
+    atexit(bye3);
     strings();
     numbers();
     formats();

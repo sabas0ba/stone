@@ -48,7 +48,9 @@ ncc2 の中では，浮動小数点の値をビット列として整数と同じ
 
 `struct type` に，左辺値参照，クラス (基底・仮想関数表・特殊メンバ関数の情報を持つ)，`const` のメンバ関数，テンプレートの仮引数，まだ決まらない名前 (`typename X<T>::y`) を足す。後の 2 つは関数テンプレートの宣言と部分特殊化の型にだけ現れる。
 
-型が同じかの判定と，具体化を引く鍵には，Itanium C++ ABI の符号化を使う。記号の名前と同じ計算を使い回せる。
+型が同じかの判定は構造で行い，具体化を引く鍵には Itanium C++ ABI の符号化を使う。記号の名前と同じ計算を使い回せる。
+
+C++ の側のソースは，見通しのために `cxxname.h` (有効範囲・探索・符号化)・`cxxexpr.h` (式・多重定義)・`cxxdecl.h` (宣言) に分け，`ncc2.c` が取り込む。
 
 ### 3.3 テンプレート
 
@@ -105,18 +107,18 @@ ncc2 の中では，浮動小数点の値をビット列として整数と同じ
 | 2 通りの組み方 | cc15at で組んだ `ncc2` と host で組んだ `ncc2` の `.s` が一致する |
 | 生成器 | **stone で組んで stone の OS で走らせた生成器の出力が，host の g++ で組んだ同じ生成器の出力とバイト単位で一致する** |
 
-最後の項目を各段の完了条件にする。host の側も ILP32 の構成 (stone の libc で configure した `auto-host.h`) で比べる必要があるかは，最初の段で確かめる。
+最後の項目を各段の完了条件にする。host の側は x86-64 の普通の構成 (`tools/gcc7.sh build`) でよい。G1 の生成器の出力は，語長の違いに依らず一致した。
 
 ## 6. 段取り
 
-生成器は 28 個あり，C++ の単位は 56 (ほかに C が 25) である。C++ に固有の形が書かれた場所の数で並べ，少ない順に組む。
+生成器は 28 個あり，C++ の単位は 56 (ほかに C が 25) である。C++ に固有の形が書かれた場所の数で並べ，少ない順に組む。gencheck と genmodes は自分のソースにはその形を持たないが，見出しを通して `std::pair` と `std::swap` を使うので，テンプレートの段に入れる。
 
 | 段 | 足すもの | 走らせる生成器 |
 |---|---|---|
 | G0 | 土台。`ncc2` を複製し C の一致を確かめる。浮動小数点，`libc30`，`libsf1`，`cxxrt1`。GCC を stone の libc で configure し，C の単位 25 を訳す (host では glibc から取る `getopt`・`fnmatch` を含む) | - |
-| G1 | クラスを使わない C++。記号の名前，`bool`，`extern "C"`，`for` と条件の中の宣言。使われないテンプレートの読み飛ばし | gengenrtl・genchecksum・gencheck・genmodes・genhooks (5) |
+| G1 | クラスを使わない C++。記号の名前，`bool`，`extern "C"`，`for` と条件の中の宣言。使われないテンプレートの読み飛ばし | gengenrtl・genchecksum・genhooks (3) |
 | G2 | クラス，構築子と解体子，参照，多重定義，継承と仮想関数 | gengtype (1) |
-| G3 | クラステンプレートと関数テンプレート，特殊化，COMDAT (`nas2`・`nld2`) | genconstants・genenums・genmddeps (3) |
+| G3 | クラステンプレートと関数テンプレート，特殊化，COMDAT (`nas2`・`nld2`) | gencheck・genmodes・genconstants・genenums・genmddeps (5) |
 | G4 | `vec` と `hash_table`，libcpp。テンプレートの仮引数，配置形の `new` | gencfn-macros・genmatch (2) |
 | G5 | `wide-int`。部分特殊化の順位，置換えの失敗 | genattr・genattr-common・gencodes・genconditions・gencondmd・genconfig・genemit・genextract・genflags・genopinit・genoutput・genpeep・genpreds・gentarget-def (14) |
 | G6 | `std::sort` などの header，`log` と `exp` | genattrtab・genautomata・genrecog (3) |
