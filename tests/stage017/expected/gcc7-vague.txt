@@ -1,0 +1,6 @@
+# source=gcc-7.5.0 target=riscv32-unknown-elf languages=c,c++ (tools/gcc7.sh)
+# host=g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+# reader=Ubuntu clang version 18.1.3 (1ubuntu1) -std=gnu++98
+# program	strong text	weak functions	weak bytes	distinct	distinct bytes  (host の x86-64，-O0)
+cc1	3771182	60499	4760073	18635	1691851
+cc1plus	4327255	64595	5117150	19306	1765935
