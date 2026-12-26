@@ -86,6 +86,7 @@ Stage 14 でビルド対象とした bzip2 / zlib の原本は
 | 17 | `docs/stage017-cc.md` | stone の分析文書。TinyCC 上流コードの抜粋には個別の snippet 注記 | 本文 `Apache-2.0`、引用部分 `LGPL-2.1-only` |
 | 17 | `docs/stage017-gcc.md` | stone の分析文書。GCC 上流コードの抜粋には個別の snippet 注記 | 本文 `Apache-2.0`、引用部分 `GPL-3.0-or-later` |
 | 17 | `docs/stage017-gcc7.md` | stone の設計文書。上流コードの抜粋は無い | `Apache-2.0` |
+| 20 | `docs/stage020-cxx.md` | stone の設計文書。上流コードの抜粋は無い | `Apache-2.0` |
 
 各ファイルには `.license` sidecar を付け、入力の内容は変更しない。
 上記 7 文書では sidecar の `Apache-2.0` は自作の本文に適用し、
