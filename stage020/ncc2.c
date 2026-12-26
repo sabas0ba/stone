@@ -6,12 +6,14 @@
  *   - 浮動小数点 (float・double)。値はビット列として整数と同じレジスタに
  *     載せ，演算は libsf1 の関数の呼出しにする。定数はここで畳み込む
  *
+ *   - C++98 の部分集合 (-x c++。docs/stage017-gcc7.md 2 章)。見通しのために
+ *     cxxname.h・cxxexpr.h・cxxdecl.h に分けて取り込む
  *   - __builtin_alloca。sp を下げて領域を取る。関数の出口は sp を s0 から
  *     戻すので，後始末は要らない
  *
  * long double は扱わない (出会えば止まる)。
  *
- *   ncc2 [-o <出力.s>] [-mcmodel=medlow|medany] [<入力.i>]
+ *   ncc2 [-x c|c++] [-o <出力.s>] [-mcmodel=medlow|medany] [<入力.i>]
  *
  * 前処理済みの C を読み，GNU as の書式のアセンブリ (nas1 の入力) を出す。
  * 入力を省くと標準入力を，-o を省くと標準出力を使う。0x04 は入力の終わり
@@ -173,6 +175,9 @@ static void bprintf(struct buf *b, const char *fmt, ...)
     va_end(ap);
 }
 
+/* C++ として読む (-x c++) */
+static int cxx;
+
 /* ==== 字句 ==== */
 
 enum {
@@ -187,7 +192,12 @@ enum {
     K_LONG, K_REGISTER, K_RETURN, K_SHORT, K_SIGNED, K_SIZEOF, K_STATIC,
     K_STRUCT, K_SWITCH, K_TYPEDEF, K_UNION, K_UNSIGNED, K_VOID, K_VOLATILE,
     K_WHILE, K_INLINE, K_ATTRIBUTE, K_EXTENSION, K_ASM, K_TYPEOF, K_BOOL,
-    K_RESTRICT, K_ALIGNOF, K_LABEL, K_STATIC_ASSERT, K_VA_LIST
+    K_RESTRICT, K_ALIGNOF, K_LABEL, K_STATIC_ASSERT, K_VA_LIST,
+    /* C++ */
+    K_CLASS, K_PUBLIC, K_PRIVATE, K_PROTECTED, K_TEMPLATE, K_TYPENAME, K_NAMESPACE,
+    K_USING, K_NEW, K_DELETE, K_OPERATOR, K_THIS, K_TRUE, K_FALSE, K_STATIC_CAST,
+    K_CONST_CAST, K_REINTERPRET_CAST, K_DYNAMIC_CAST, K_TYPEID, K_TRY, K_CATCH, K_THROW,
+    K_VIRTUAL, K_FRIEND, K_EXPLICIT, K_MUTABLE
 };
 
 struct kwdef {
@@ -220,6 +230,18 @@ static const struct kwdef kwdefs[] = {
     { 0, 0 }
 };
 
+static const struct kwdef cxxkwdefs[] = {
+    { "bool", K_BOOL }, { "class", K_CLASS }, { "public", K_PUBLIC }, { "private", K_PRIVATE },
+    { "protected", K_PROTECTED }, { "template", K_TEMPLATE }, { "typename", K_TYPENAME },
+    { "namespace", K_NAMESPACE }, { "using", K_USING }, { "new", K_NEW }, { "delete", K_DELETE },
+    { "operator", K_OPERATOR }, { "this", K_THIS }, { "true", K_TRUE }, { "false", K_FALSE },
+    { "static_cast", K_STATIC_CAST }, { "const_cast", K_CONST_CAST },
+    { "reinterpret_cast", K_REINTERPRET_CAST }, { "dynamic_cast", K_DYNAMIC_CAST },
+    { "typeid", K_TYPEID }, { "try", K_TRY }, { "catch", K_CATCH }, { "throw", K_THROW },
+    { "virtual", K_VIRTUAL }, { "friend", K_FRIEND }, { "explicit", K_EXPLICIT },
+    { "mutable", K_MUTABLE }, { "restrict", K_NONE }, { 0, 0 }
+};
+
 /* intern した名前 */
 struct name {
     char *s;
@@ -229,6 +251,7 @@ struct name {
     struct sym *ord;        /* 通常の名前空間の今の束縛 */
     struct sym *tag;        /* タグの名前空間の今の束縛 */
     struct sym *gsym;       /* ファイルの有効範囲の変数・関数 (局所の extern が引く) */
+    struct sym *decls;      /* C++: この名前の宣言の並び (sym.ndecl。新しい順) */
 };
 
 static struct name *names[16384];
@@ -278,7 +301,9 @@ struct token {
 enum {
     P_ELLIPSIS = 256, P_ARROW, P_INC, P_DEC, P_SHL, P_SHR, P_LE, P_GE, P_EQ, P_NE,
     P_ANDAND, P_OROR, P_MULEQ, P_DIVEQ, P_MODEQ, P_ADDEQ, P_SUBEQ, P_SHLEQ, P_SHREQ,
-    P_ANDEQ, P_XOREQ, P_OREQ
+    P_ANDEQ, P_XOREQ, P_OREQ,
+    /* C++ */
+    P_SCOPE, P_ARROWSTAR, P_DOTSTAR
 };
 
 static struct token *toks;
@@ -539,11 +564,12 @@ static void lex(const char *p)
         {
             static const char *ps[] = {
                 "...", "->", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||",
-                "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=", 0
+                "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=",
+                "::", "->*", ".*", 0            /* C++ */
             };
             int best = -1, bl = 0, i;
             struct token *t;
-            for (i = 0; ps[i]; i++) {
+            for (i = 0; ps[i] && (cxx || i < P_SCOPE - P_ELLIPSIS); i++) {
                 int l = (int)strlen(ps[i]);
                 if (l > bl && strncmp(p, ps[i], l) == 0) {
                     best = i;
@@ -569,6 +595,8 @@ static void init_keywords(void)
     int i;
     for (i = 0; kwdefs[i].name; i++)
         intern(kwdefs[i].name, (long)strlen(kwdefs[i].name))->kw = kwdefs[i].kw;
+    for (i = 0; cxx && cxxkwdefs[i].name; i++)
+        intern(cxxkwdefs[i].name, (long)strlen(cxxkwdefs[i].name))->kw = cxxkwdefs[i].kw;
 }
 
 /* ==== 型 ==== */
@@ -576,7 +604,8 @@ static void init_keywords(void)
 enum {
     TY_VOID, TY_BOOL, TY_CHAR, TY_SCHAR, TY_UCHAR, TY_SHORT, TY_USHORT, TY_INT, TY_UINT,
     TY_LONG, TY_ULONG, TY_LLONG, TY_ULLONG, TY_FLOAT, TY_DOUBLE, TY_LDOUBLE,
-    TY_ENUM, TY_PTR, TY_ARRAY, TY_FUNC, TY_STRUCT, TY_UNION
+    TY_ENUM, TY_PTR, TY_ARRAY, TY_FUNC, TY_STRUCT, TY_UNION,
+    TY_REF                  /* C++: 左辺値参照。base が指す型 */
 };
 
 #define Q_CONST 1
@@ -604,12 +633,16 @@ struct sdef {
     int packed;
     struct name *tag;
     struct type *enumbase;  /* 列挙の基底の型 */
+    /* C++ */
+    struct scope *in;       /* 宣言された有効範囲 */
+    struct scope *sc;       /* クラスの有効範囲 */
 };
 
 struct param {
     struct type *ty;
     struct name *name;
     struct param *next;
+    struct node *def;       /* C++: 既定の実引数 */
 };
 
 struct type {
@@ -877,7 +910,7 @@ static int compatible(struct type *a, struct type *b)
 
 /* ==== 記号 ==== */
 
-enum { SY_VAR, SY_FUNC, SY_TYPEDEF, SY_ENUMC, SY_TAG };
+enum { SY_VAR, SY_FUNC, SY_TYPEDEF, SY_ENUMC, SY_TAG, SY_NAMESPACE, SY_TEMPLATE };
 enum { SC_NONE, SC_STATIC, SC_EXTERN, SC_AUTO, SC_REGISTER, SC_TYPEDEF };
 
 /* 属性 (__attribute__) のうち生成に効くもの (docs/stage018-ncc.md 4.8) */
@@ -943,15 +976,34 @@ struct sym {
     int nrefby;
     struct buf code;        /* 節の指示を除いた関数の出力 */
     const char *effsec;     /* 出力する節 (0 なら .text) */
+    /* C++ */
+    struct scope *sc;       /* 属する有効範囲 */
+    struct sym *ndecl;      /* 同じ名前の宣言の並び */
+    struct scope *nsscope;  /* SY_NAMESPACE */
+    int externc;            /* C の結合 */
+    struct ient *constinit; /* const の変数の初期化子 (constvar) */
 };
 
-/* 有効範囲 */
+/* 有効範囲。C では名前の束縛を戻すためにだけ使う。C++ では名前空間と
+ * クラスの範囲を，閉じた後も引けるように残す (cxxname.h) */
+enum { SCP_BLOCK, SCP_NS, SCP_CLASS };
+
+struct usingns {
+    struct scope *ns;
+    struct usingns *next;
+};
+
 struct scope {
     struct sym *syms;
     struct scope *up;
+    /* C++ */
+    int kind;
+    struct name *name;      /* 名前空間・クラスの名前 (0 は無名) */
+    struct usingns *usings; /* using namespace されたもの */
 };
 
 static struct scope *curscope;
+static struct scope *globscope; /* C++: グローバルの名前空間 */
 static int level;
 static struct sym *globals;
 static struct sym **gtail = &globals;
@@ -968,7 +1020,14 @@ static void pop_scope(void)
 {
     struct sym *s;
     for (s = curscope->syms; s; s = s->scopenext) {
-        if (s->kind == SY_TAG)
+        if (cxx) {
+            /* 閉じた区間の宣言は二度と引かれないので，並びから外す */
+            struct sym **pp = &s->name->decls;
+            while (*pp && *pp != s)
+                pp = &(*pp)->ndecl;
+            if (*pp)
+                *pp = s->ndecl;
+        } else if (s->kind == SY_TAG)
             s->name->tag = s->shadow;
         else
             s->name->ord = s->shadow;
@@ -987,7 +1046,13 @@ static struct sym *bind(struct name *n, int kind, struct type *ty)
     s->global = level == 0;
     s->file = curfile;
     s->line = curline;
-    if (n) {
+    if (n && cxx) {
+        s->sc = curscope;
+        s->ndecl = n->decls;
+        n->decls = s;
+        s->scopenext = curscope->syms;
+        curscope->syms = s;
+    } else if (n) {
         if (kind == SY_TAG) {
             s->shadow = n->tag;
             n->tag = s;
@@ -1010,6 +1075,7 @@ enum {
     N_NEG, N_ASSIGN, N_OPASSIGN, N_PREINC, N_POSTINC, N_ADDR, N_DEREF, N_MEMBER,
     N_CALL, N_CAST, N_COND, N_COMMA, N_PSUB, N_STMTEXPR, N_VASTART, N_VAARG, N_VAEND,
     N_VACOPY, N_LABELADDR, N_BUILTIN, N_INITLIST, N_COMPLIT,
+    N_OVL,                  /* C++: 多重定義の集まり (sym が最初の宣言)。解決で消える */
     /* 文 */
     S_BLOCK = 100, S_EXPR, S_IF, S_WHILE, S_DO, S_FOR, S_SWITCH, S_CASE, S_DEFAULT,
     S_BREAK, S_CONTINUE, S_RETURN, S_GOTO, S_LABEL, S_NULL, S_INIT, S_ASM
@@ -1175,7 +1241,6 @@ static struct name *expect_ident(void)
 static struct node *expr(void);
 static struct node *assign_expr(void);
 static struct node *cond_expr(void);
-static struct type *typename_(void);
 static int is_typename(struct token *t);
 static i64 const_expr(void);
 static struct node *conv(struct node *n, struct type *ty);
@@ -1192,6 +1257,26 @@ static void declaration(int global, struct node ***tail);
 static struct ient *parse_initializer(struct type **ty, int isstatic);
 static struct type *declarator(struct type *base, struct name **name);
 static void static_assert_decl(void);
+
+static struct type *typename_(void);
+static struct node *conv(struct node *n, struct type *ty);
+static struct node *decay(struct node *n);
+static struct node *mkvar(struct sym *s);
+static struct node *mkderef(struct node *p);
+static struct node *mkaddr(struct node *e);
+static struct node *mknum(i64 v, struct type *t);
+static struct node *assign_conv(struct node *r, struct type *lt);
+static struct node *assign_expr(void);
+static int is_lvalue(struct node *n);
+static int is_nullptr(struct node *n);
+static struct type *promoted(struct type *t);
+static int isclassy(struct type *t)
+{
+    return t->kind == TY_STRUCT || t->kind == TY_UNION;
+}
+
+#include "cxxname.h"
+#include "cxxexpr.h"
 
 /* ==== 属性 ==== */
 
@@ -1347,6 +1432,10 @@ static struct type *enum_decl(void);
 
 static int typedef_name(struct token *t)
 {
+    if (cxx) {
+        long end;
+        return type_at((long)(t - toks), &end) != 0;
+    }
     return t->kind == T_IDENT && t->id->ord && t->id->ord->kind == SY_TYPEDEF;
 }
 
@@ -1358,6 +1447,7 @@ static int is_typename(struct token *t)
         case K_INT: case K_LONG: case K_SHORT: case K_SIGNED: case K_STRUCT:
         case K_UNION: case K_UNSIGNED: case K_VOID: case K_VOLATILE: case K_TYPEOF:
         case K_BOOL: case K_RESTRICT: case K_ATTRIBUTE: case K_EXTENSION: case K_VA_LIST:
+        case K_CLASS: case K_TYPENAME:
             return 1;
         }
         return 0;
@@ -1432,10 +1522,11 @@ static void declspec(struct dspec *d, int allow_sclass)
                 other = ptrto(&ty_void);
                 advance();
                 continue;
-            case K_STRUCT: case K_UNION:
+            case K_TYPENAME: advance(); continue;
+            case K_STRUCT: case K_UNION: case K_CLASS:
                 if (other) perr("型の指定が重なった");
                 advance();
-                other = struct_decl(t->id->kw == K_STRUCT ? TY_STRUCT : TY_UNION);
+                other = struct_decl(t->id->kw == K_UNION ? TY_UNION : TY_STRUCT);
                 continue;
             case K_ENUM:
                 if (other) perr("型の指定が重なった");
@@ -1459,6 +1550,13 @@ static void declspec(struct dspec *d, int allow_sclass)
         }
         if (typedef_name(t) && !other && !nvoid && !nchar && !nshort && !nint && !nlong
             && !nsigned && !nunsigned && !nbool && !nfloat && !ndouble) {
+            if (cxx) {
+                long end;
+                other = type_at(tp, &end)->ty;
+                while (tp < end)
+                    advance();
+                continue;
+            }
             other = t->id->ord->ty;
             advance();
             continue;
@@ -1581,8 +1679,8 @@ static struct type *struct_decl(int kind)
     if (tag && !ispunct_('{')) {
         /* 参照，または前方宣言 (struct S;) */
         int fwd = ispunct_(';');
-        s = tag->tag;
-        if (s && (!fwd || s->level == level)) {
+        s = tagof(tag);
+        if (s && (!fwd || (cxx ? s->sc == curscope : s->level == level))) {
             if (s->ty->kind != kind)
                 perr("タグの種類が違う");
             return s->ty;
@@ -1591,18 +1689,21 @@ static struct type *struct_decl(int kind)
         t->sd = xmalloc(sizeof(struct sdef));
         t->sd->tag = tag;
         t->sd->align = 1;
+        t->sd->in = curscope;
         bind(tag, SY_TAG, t);
         return t;
     }
     expect_p('{');
-    if (tag && tag->tag && tag->tag->level == level && !tag->tag->ty->sd->complete
-        && tag->tag->ty->kind == kind)
-        t = tag->tag->ty;
+    s = tag ? tagof(tag) : 0;
+    if (s && (cxx ? s->sc == curscope : s->level == level) && !s->ty->sd->complete
+        && s->ty->kind == kind)
+        t = s->ty;
     else {
         t = newtype(kind, 0, 1);
         t->sd = xmalloc(sizeof(struct sdef));
         t->sd->tag = tag;
         t->sd->align = 1;
+        t->sd->in = curscope;
         if (tag)
             bind(tag, SY_TAG, t);
     }
@@ -1726,8 +1827,9 @@ static struct type *enum_decl(void)
         advance();
     }
     if (!ispunct_('{')) {
-        if (tag && tag->tag)
-            return tag->tag->ty;
+        s = tag ? tagof(tag) : 0;
+        if (s)
+            return s->ty;
         /* 前方の列挙 (GCC の拡張)。基底は unsigned int とする */
         t = &ty_uint;
         if (tag)
@@ -1780,6 +1882,22 @@ static struct type *enum_decl(void)
         if (s == first)
             break;
     }
+    if (cxx) {
+        /* C++ の列挙は整数と別の型である (多重定義で区別される) */
+        struct type *e = newtype(TY_ENUM, tsize(t), talign(t));
+        e->sd = xmalloc(sizeof(struct sdef));
+        e->sd->enumbase = t;
+        e->sd->tag = tag;
+        e->sd->in = curscope;
+        e->sd->complete = 1;
+        for (s = curscope->syms; s && first; s = s->scopenext) {
+            if (s->kind == SY_ENUMC)
+                s->ty = e;
+            if (s == first)
+                break;
+        }
+        t = e;
+    }
     if (tag)
         bind(tag, SY_TAG, t);
     return t;
@@ -1812,9 +1930,12 @@ static struct type *suffixes(struct type *base)
         t = arrayof(base, len);
         return t;
     }
-    if (accept_p('(')) {
+    if (ispunct_('(') && !(cxx && !is_paramlist(tp + 1))) {
         struct type *t = newtype(TY_FUNC, 1, 1);
+        advance();
         t->params = param_list(&t->variadic, &t->proto);
+        if (cxx)
+            exception_spec();
         base = suffixes(base);
         if (base->kind == TY_ARRAY || base->kind == TY_FUNC)
             perr("配列や関数を返す関数は書けない");
@@ -1829,8 +1950,14 @@ static struct type *declarator(struct type *base, struct name **name)
     struct attrs dummy, *at = declat ? declat : &dummy;
     memset(&dummy, 0, sizeof dummy);
     *name = 0;
-    while (accept_p('*')) {
+    while (ispunct_('*') || (cxx && ispunct_('&'))) {
         int q = 0;
+        if (accept_p('&')) {
+            base = refto(base);
+            parse_attrs(at);
+            continue;
+        }
+        advance();
         base = ptrto(base);
         for (;;) {
             if (accept_kw(K_CONST))
@@ -1849,7 +1976,8 @@ static struct type *declarator(struct type *base, struct name **name)
     parse_attrs(at);
     /* ( が入れ子の宣言子か，引数の並びか。型名や ) が続けば引数の並び */
     if (ispunct_('(') && !is_typename(peekn(1)) && !(peekn(1)->kind == T_PUNCT
-                                                    && peekn(1)->punct == ')')) {
+                                                    && peekn(1)->punct == ')')
+        && !(cxx && is_paramlist(tp + 1))) {
         struct type *ph, *inner;
         advance();
         ph = newtype(TY_VOID, 1, 1);
@@ -1861,7 +1989,9 @@ static struct type *declarator(struct type *base, struct name **name)
         ph->ptrto = 0;
         return inner;
     }
-    if (tok()->kind == T_IDENT) {
+    if (cxx)
+        *name = declname();
+    else if (tok()->kind == T_IDENT) {
         *name = tok()->id;
         advance();
     }
@@ -1876,7 +2006,7 @@ static struct param *param_list(int *variadic, int *proto)
     *variadic = 0;
     *proto = 1;
     if (accept_p(')')) {
-        *proto = 0;         /* f() は原型を持たない */
+        *proto = cxx;       /* f() は C では原型を持たず，C++ では引数が無い */
         return 0;
     }
     if (iskw(K_VOID) && peekn(1)->kind == T_PUNCT && peekn(1)->punct == ')') {
@@ -1884,7 +2014,7 @@ static struct param *param_list(int *variadic, int *proto)
         advance();
         return 0;
     }
-    if (tok()->kind == T_IDENT && !typedef_name(tok())) {
+    if (!cxx && tok()->kind == T_IDENT && !typedef_name(tok())) {
         /* K&R の名前の並びは持たない */
         perr("原型でない関数の定義 (K&R の形) は扱わない");
     }
@@ -1918,6 +2048,8 @@ static struct param *param_list(int *variadic, int *proto)
         p = xmalloc(sizeof(struct param));
         p->ty = t;
         p->name = pn;
+        if (cxx && accept_p('='))
+            p->def = assign_conv(assign_expr(), t);
         tail->next = p;
         tail = p;
         if (!accept_p(','))
@@ -1982,8 +2114,23 @@ static struct node *mknum(i64 v, struct type *t)
     return n;
 }
 
+/* C++: 定数で初期化した const の整数の変数は，値としては定数である
+ * (C++98 5.19)。そうなら定数の節を，違えば n を返す */
+static struct node *constvar(struct node *n)
+{
+    struct ient *e;
+    if (!cxx || n->op != N_VAR || n->sym->kind != SY_VAR || !isint(n->ty)
+        || n->ty->qual != Q_CONST)
+        return n;
+    e = n->sym->constinit;
+    if (!e || e->next || e->bf || e->expr->op != N_NUM || !isint(e->expr->ty))
+        return n;
+    return mknum(e->expr->val, unqual(n->ty));
+}
+
 static int eval_int(struct node *n, i64 *v)
 {
+    n = constvar(n);
     if (n->op == N_NUM && (isint(n->ty) || isptr(n->ty))) {
         *v = n->val;
         return 1;
@@ -2012,13 +2159,18 @@ static void note_write(struct node *lv)
 static int is_lvalue(struct node *n)
 {
     return n->op == N_VAR || n->op == N_DEREF || n->op == N_MEMBER || n->op == N_STR
-        || n->op == N_COMPLIT || (n->op == N_CAST && n->val2 == 1 && is_lvalue(n->a));
+        || n->op == N_COMPLIT
+        || (cxx && n->op == N_COMMA && is_lvalue(n->b))
+        || (cxx && n->op == N_COND && n->val2 != 1 && is_lvalue(n->b) && is_lvalue(n->c)
+            && sametype(n->b->ty, n->ty, 0) && sametype(n->c->ty, n->ty, 0))
+        || (n->op == N_CAST && n->val2 == 1 && is_lvalue(n->a));
 }
 
 /* 配列はポインタに，関数は関数へのポインタに */
 static struct node *decay(struct node *n)
 {
     struct node *a;
+    n = constvar(n);
     if (n->ty->kind == TY_ARRAY) {
         a = mknode(N_ADDR, ptrto(n->ty->base));
         a->a = n;
@@ -2094,10 +2246,13 @@ static struct node *conv(struct node *n, struct type *ty)
         return mknum(n->val, unqual(ty));
     }
     if (compatible(unqual(n->ty), unqual(ty)) && n->ty->kind != TY_BOOL
-        && tsize(n->ty) == tsize(ty) && isunsignedt(n->ty) == isunsignedt(ty)) {
+        && tsize(n->ty) == tsize(ty) && isunsignedt(n->ty) == isunsignedt(ty)
+        && (!cxx || sametype(n->ty, ty, 1))) {
         if (n->ty->qual == 0)
             return n;
     }
+    if (cxx && isclassy(ty))
+        return n;
     c = mknode(N_CAST, unqual(ty));
     c->a = n;
     return c;
@@ -2144,6 +2299,9 @@ static struct type *usual(struct type *a, struct type *b)
         return &ty_uint;
     return &ty_int;
 }
+
+/* 比較と論理演算の結果の型。C は int，C++ は bool (main が決める) */
+static struct type *ty_cmp = &ty_int;
 
 /* 2 つの定数を演算する。結果は型 t に切り詰める */
 static i64 foldop(int op, i64 x, i64 y, struct type *t, int *ok)
@@ -2315,11 +2473,11 @@ static struct node *binop(int op, struct node *a, struct node *b)
         if (a->op == N_NUM && b->op == N_NUM) {
             if (isflt(a->ty)) {
                 int c = sf_cmp((u64)a->val, (u64)b->val, fmtof(a->ty));
-                return mknum(c == 2 ? op == N_NE : cmpconst(op, c, 0, 0), &ty_int);
+                return mknum(c == 2 ? op == N_NE : cmpconst(op, c, 0, 0), ty_cmp);
             }
-            return mknum(cmpconst(op, a->val, b->val, u), &ty_int);
+            return mknum(cmpconst(op, a->val, b->val, u), ty_cmp);
         }
-        n = mknode(op, &ty_int);
+        n = mknode(op, ty_cmp);
         n->a = a;
         n->b = b;
         return n;
@@ -2333,14 +2491,14 @@ static struct node *binop(int op, struct node *a, struct node *b)
         if (eval_int(a, &x)) {
             /* 左が定数なら右を評価しない形に畳む (Linux の IS_ENABLED など) */
             if (op == N_LAND && !x)
-                return mknum(0, &ty_int);
+                return mknum(0, ty_cmp);
             if (op == N_LOR && x)
-                return mknum(1, &ty_int);
+                return mknum(1, ty_cmp);
             if (eval_int(b, &y))
-                return mknum(y != 0, &ty_int);
+                return mknum(y != 0, ty_cmp);
             return binop(N_NE, b, mknum(0, &ty_int));
         }
-        n = mknode(op, &ty_int);
+        n = mknode(op, ty_cmp);
         n->a = a;
         n->b = b;
         return n;
@@ -2358,6 +2516,10 @@ static struct node *binop(int op, struct node *a, struct node *b)
 /* 代入の右辺を左辺の型に合わせる */
 static struct node *assign_conv(struct node *r, struct type *lt)
 {
+    if (r->op == N_OVL)
+        r = pick_overload(r, lt);
+    if (lt->kind == TY_REF)
+        return bind_ref(r, lt);
     r = decay(r);
     if (lt->kind == TY_STRUCT || lt->kind == TY_UNION) {
         if (!compatible(unqual(r->ty), unqual(lt)))
@@ -2384,6 +2546,11 @@ static struct node *mkvar(struct sym *s)
 {
     struct node *n = mknode(N_VAR, s->ty);
     n->sym = s;
+    if (s->ty->kind == TY_REF) {
+        /* 参照はポインタとして置き，使うたびに指す先を取る */
+        n->ty = ptrto(s->ty->base);
+        return mkderef(n);
+    }
     return n;
 }
 
@@ -2408,6 +2575,17 @@ static struct node *mkaddr(struct node *e)
     }
     if (e->op == N_DEREF)
         return conv(e->a, ptrto(e->ty));
+    if (cxx && (e->op == N_COMMA || e->op == N_COND) && is_lvalue(e)) {
+        /* 左辺値になるカンマ式と条件式: 番地の式に直す */
+        n = mknode(e->op, ptrto(e->ty));
+        n->a = e->a;
+        n->b = mkaddr(e->b);
+        if (e->op == N_COND)
+            n->c = mkaddr(e->c);
+        return n;
+    }
+    if (cxx && e->op == N_OVL)
+        perr("多重定義された関数のどれを指すか決まらない");
     if (!is_lvalue(e))
         perr("左辺値でないものの番地を取った");
     if (e->op == N_VAR)
@@ -2446,7 +2624,8 @@ static struct node *mkstr(const char *s, long len, int wide)
     l->wide = wide;
     *strtail = l;
     strtail = &l->next;
-    n = mknode(N_STR, arrayof(wide ? &ty_int : &ty_char, len + 1));
+    n = mknode(N_STR, arrayof(cxx ? qualify(wide ? &ty_int : &ty_char, Q_CONST)
+                              : wide ? &ty_int : &ty_char, len + 1));
     n->str = l;
     return n;
 }
@@ -2486,6 +2665,8 @@ static struct node *funcall(struct node *f)
     struct type *ft;
     struct node *n, head, *tail = &head;
     struct param *p;
+    if (cxx)
+        return cxx_call(f);
     head.next = 0;
     f = decay(f);
     if (!isptr(f->ty) || f->ty->base->kind != TY_FUNC)
@@ -2566,6 +2747,8 @@ static struct node *primary_expr(void)
     if (t->kind == T_CHAR) {
         advance();
         /* 1 文字の定数は (char) の値を int にしたもの。char は unsigned */
+        if (cxx && !t->wide && t->slen <= 1)
+            return mknum((i64)t->val, &ty_char);    /* C++ では char 型 */
         return mknum(t->wide ? (i64)t->val : (i64)(int)(unsigned)t->val, &ty_int);
     }
     if (t->kind == T_STR) {
@@ -2581,8 +2764,13 @@ static struct node *primary_expr(void)
             bput(&b, "", 0);
         return mkstr(b.p, b.n, wide);
     }
+    if (cxx) {
+        n = cxx_primary();
+        if (n)
+            return n;
+    }
     if (t->kind == T_IDENT) {
-        struct sym *s = t->id->ord;
+        struct sym *s = ordof(t->id);
         if (strncmp(t->id->s, "__builtin_", 10) == 0 && (!s || s->kind != SY_FUNC || !s->global)) {
             struct node *bn = builtin_call(t->id);
             if (bn)
@@ -2778,10 +2966,10 @@ static struct node *unary_expr(void)
             if (!isscalar(e->ty))
                 perr("! の被演算子がスカラーでない");
             if (e->op == N_NUM && isflt(e->ty))
-                return mknum(sf_cmp((u64)e->val, 0, fmtof(e->ty)) == 0, &ty_int);
+                return mknum(sf_cmp((u64)e->val, 0, fmtof(e->ty)) == 0, ty_cmp);
             if (e->op == N_NUM)
-                return mknum(!e->val, &ty_int);
-            n = mknode(N_NOT, &ty_int);
+                return mknum(!e->val, ty_cmp);
+            n = mknode(N_NOT, ty_cmp);
             n->a = e;
             return n;
         }
@@ -2945,7 +3133,9 @@ static struct node *cond_expr(void)
         a = decay(expr());
     expect_p(':');
     b = decay(cond_expr());
-    if (isarith(a->ty) && isarith(b->ty)) {
+    if (cxx && isarith(a->ty) && sametype(a->ty, b->ty, 1)) {
+        t = unqual(a->ty);      /* 同じ型なら昇格しない (C++98 5.16) */
+    } else if (isarith(a->ty) && isarith(b->ty)) {
         t = usual(a->ty, b->ty);
         a = conv(a, t);
         b = conv(b, t);
@@ -3017,6 +3207,8 @@ static struct node *assign_expr(void)
     if (!assignop(&op))
         return l;
     advance();
+    if (l->op == N_OVL)
+        perr("関数の名前には代入できない");
     if (!is_lvalue(l))
         perr("代入の左辺が左辺値でない");
     if (l->ty->kind == TY_ARRAY || l->ty->kind == TY_FUNC)
@@ -3689,6 +3881,12 @@ static struct ient *parse_initializer(struct type **ty, int isstatic)
     l.head = 0;
     l.tail = &l.head;
     (void)isstatic;
+    if ((*ty)->kind == TY_REF) {
+        /* 参照の置き場 (ポインタ) を，指す先の番地で初期化する */
+        struct type *pt = ptrto((*ty)->base);
+        iadd(&l, 0, pt, bind_ref(assign_expr(), *ty), 0);
+        return l.head;
+    }
     n = init_value(&l, *ty, 0, 0, 0);
     if ((*ty)->kind == TY_ARRAY && (*ty)->len < 0) {
         struct type *t = arrayof((*ty)->base, n);
@@ -3914,6 +4112,8 @@ static struct node *stmt(void)
         case K_IF:
             advance();
             s = mkstmt(S_IF);
+            if (cxx)
+                return cond_decl_stmt(s, K_IF);
             s->a = cond_of();
             s->b = stmt();
             if (accept_kw(K_ELSE))
@@ -3922,6 +4122,8 @@ static struct node *stmt(void)
         case K_WHILE:
             advance();
             s = mkstmt(S_WHILE);
+            if (cxx)
+                return cond_decl_stmt(s, K_WHILE);
             s->a = cond_of();
             loopdepth++;
             s->b = stmt();
@@ -4066,6 +4268,8 @@ static char *labelof(struct sym *s)
 {
     if (s->at.asmlabel)
         return s->at.asmlabel;
+    if (cxx)
+        return s->label = mangle(s);
     return s->name->s;
 }
 
@@ -4089,10 +4293,12 @@ static void merge_attrs(struct attrs *d, struct attrs *s)
 }
 
 /* ファイルの有効範囲の記号を引くか作る (再宣言はまとめる) */
+#include "cxxdecl.h"
+
 static struct sym *global_sym(struct name *n, int kind, struct type *ty, int sclass,
                               struct attrs *at)
 {
-    struct sym *s = n->gsym;
+    struct sym *s = cxx ? cxx_redecl(n, kind, ty) : n->gsym;
     if (s) {
         if (s->kind != kind)
             error_tok(tok(), "種類の違う再宣言", n->s);
@@ -4108,6 +4314,10 @@ static struct sym *global_sym(struct name *n, int kind, struct type *ty, int scl
         else if (sclass == SC_NONE && s->sclass == SC_EXTERN)
             s->sclass = SC_NONE;
         merge_attrs(&s->at, at);
+        if (cxx) {
+            merge_defaults(s->ty, ty);
+            return s;
+        }
         /* 局所の有効範囲で宣言された extern を，ファイルの有効範囲から見えるようにする */
         if (level == 0 && n->ord != s) {
             s->shadow = n->ord;
@@ -4126,7 +4336,10 @@ static struct sym *global_sym(struct name *n, int kind, struct type *ty, int scl
         s->ty = ty;
         s->file = curfile;
         s->line = curline;
+        for (s->sc = curscope; cxx && s->sc->kind == SCP_BLOCK; s->sc = s->sc->up)
+            ;
     }
+    s->externc = externc;
     s->sclass = sclass;
     s->global = 1;
     s->at = *at;
@@ -4140,7 +4353,7 @@ static struct sym *global_sym(struct name *n, int kind, struct type *ty, int scl
 static void bind_alias(struct sym *g)
 {
     struct sym *a;
-    if (level == 0)
+    if (level == 0 || (cxx && g->sc == curscope))
         return;
     a = bind(g->name, g->kind, g->ty);
     a->alias_of = g;
@@ -4171,7 +4384,7 @@ static void funcdef(struct sym *s, struct type *t)
     pt = &s->params;
     for (p = t->params; p; p = p->next) {
         struct sym *ps;
-        if (!p->name)
+        if (!p->name && !cxx)
             perr("仮引数の名前が要る");
         ps = bind(p->name, SY_VAR, p->ty);
         ps->isparam = 1;
@@ -4179,6 +4392,14 @@ static void funcdef(struct sym *s, struct type *t)
         pt = &ps->pnext;
     }
     s->body = compound_stmt(0);
+    if (cxx && s->sc == globscope && strcmp(s->name->s, "main") == 0) {
+        /* main は return が無ければ 0 を返す (C++98 3.6.1) */
+        struct node **pt2 = &s->body->a, *ret = mkstmt(S_RETURN);
+        while (*pt2)
+            pt2 = &(*pt2)->next;
+        ret->a = mknum(0, &ty_int);
+        *pt2 = ret;
+    }
     pop_scope();
     curfn = 0;
 }
@@ -4216,12 +4437,18 @@ static void declaration(int global, struct node ***tail)
         }
         if (d.sclass == SC_TYPEDEF) {
             struct sym *s;
-            if (n->ord && n->ord->kind == SY_TYPEDEF && n->ord->level == level
-                && compatible(n->ord->ty, t)) {
+            struct sym *old = cxx ? lookup_in(curscope, n, 0) : n->ord;
+            if (cxx && old && istypesym(old) && sametype(old->ty, t, 0)) {
+                /* typedef struct X X; も同じ型の再宣言である */
+            } else if (!cxx && old && old->kind == SY_TYPEDEF && old->level == level
+                       && compatible(old->ty, t)) {
                 /* 同じ typedef の再宣言 (C11 / GNU) */
             } else {
                 s = bind(n, SY_TYPEDEF, t);
                 s->at = at;
+                /* 無名のクラス・列挙は，最初の typedef の名前を持つ (C++98 7.1.3) */
+                if (cxx && (isclassy(t) || t->kind == TY_ENUM) && !t->sd->tag && !t->qual)
+                    t->sd->tag = n;
             }
         } else if (t->kind == TY_FUNC) {
             int sc = d.sclass == SC_STATIC ? SC_STATIC : d.sclass == SC_EXTERN ? SC_EXTERN : SC_NONE;
@@ -4230,7 +4457,7 @@ static void declaration(int global, struct node ***tail)
                 s->isinline = 1;
                 /* gnu89 (と gnu_inline 属性): extern inline は外部の定義を出さない。
                  * extern の無い inline は普通の外部の定義を出す */
-                if (d.sclass == SC_EXTERN)
+                if (d.sclass == SC_EXTERN && !cxx)
                     s->noextdef = 1;
             }
             bind_alias(s);
@@ -4240,7 +4467,13 @@ static void declaration(int global, struct node ***tail)
             }
         } else if (global || d.sclass == SC_EXTERN) {
             int sc = d.sclass == SC_STATIC ? SC_STATIC : d.sclass == SC_EXTERN ? SC_EXTERN : SC_NONE;
-            struct sym *s = global_sym(n, SY_VAR, t, sc, &at);
+            struct sym *s;
+            /* C++: extern "C" T x; の形は宣言だけ。const の大域は内部の結合 */
+            if (cxx && global && sc == SC_NONE && externone && !ispunct_('='))
+                sc = SC_EXTERN;
+            if (cxx && global && sc == SC_NONE && isconstobj(t) && !lookup_in(curscope, n, 0))
+                sc = SC_STATIC;
+            s = global_sym(n, SY_VAR, t, sc, &at);
             bind_alias(s);
             if (accept_p('=')) {
                 struct type *it = s->ty;
@@ -4250,6 +4483,7 @@ static void declaration(int global, struct node ***tail)
                     perr("局所の extern 宣言に初期化子がある");
                 s->init = parse_initializer(&it, 1);
                 s->ty = it;
+                s->constinit = s->init;
                 s->hasinit = 1;
                 s->defined = 1;
             } else if (sc != SC_EXTERN)
@@ -4269,6 +4503,7 @@ static void declaration(int global, struct node ***tail)
                 struct type *it = t;
                 s->init = parse_initializer(&it, 1);
                 s->ty = it;
+                s->constinit = s->init;
                 s->hasinit = 1;
             }
             s->defined = 1;
@@ -4288,6 +4523,7 @@ static void declaration(int global, struct node ***tail)
                 struct node *in = mkstmt(S_INIT);
                 in->init = parse_initializer(&it, 0);
                 s->ty = it;
+                s->constinit = in->init;
                 in->sym = s;
                 if (isscalar(it) && in->init && !in->init->next && in->init->off == 0
                     && !in->init->bf)
@@ -4315,6 +4551,10 @@ static struct toplevel_asm **tlasmtail = &tlasm;
 
 static void translation_unit(void)
 {
+    if (cxx) {
+        cxx_decls(0);
+        return;
+    }
     while (tok()->kind != T_EOF) {
         if (accept_p(';'))
             continue;
@@ -7535,6 +7775,12 @@ static void emit_unit(void)
     }
     /* 根: 外に見える定義と used の付いたもの */
     for (s = globals; s; s = s->gnext) {
+        if (cxx && s->kind == SY_FUNC && s->isinline && !s->at.used) {
+            /* C++ の inline 関数は使われた単位が出し，重なりはリンカが除く */
+            if (s->sclass != SC_STATIC)
+                s->at.weak = 1;
+            continue;
+        }
         if (s->kind == SY_FUNC && s->defined && s->body) {
             if ((s->sclass != SC_STATIC && !s->noextdef) || s->at.used)
                 mark_ref(s);
@@ -7629,6 +7875,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc)
             outname = argv[++i];
+        else if (strcmp(argv[i], "-x") == 0 && i + 1 < argc)
+            cxx = strcmp(argv[++i], "c++") == 0;
         else if (strcmp(argv[i], "-mcmodel=medany") == 0)
             medany = 1;
         else if (strcmp(argv[i], "-mcmodel=medlow") == 0)
@@ -7652,7 +7900,13 @@ int main(int argc, char **argv)
         fclose(in);
     init_types();
     init_keywords();
+    if (cxx)
+        ty_cmp = &ty_bool;
     push_scope();
+    if (cxx) {
+        curscope->kind = SCP_NS;
+        globscope = curscope;
+    }
     level = 0;
     lex(text);
     tp = 0;
