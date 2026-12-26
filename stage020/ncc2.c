@@ -8100,6 +8100,19 @@ static void add_reloc(struct dreloc **rl, i64 off, const char *label, i64 addend
     *rl = r;
 }
 
+/* C++: 重なりうる定義は，記号と同じ名前の COMDAT group の節に置く。リンカが 1 つを
+ * 残して他を捨てる */
+static int iscomdat(struct sym *s)
+{
+    return cxx && s->at.weak && s->sclass != SC_STATIC && !s->isstaticlocal && !s->at.section;
+}
+
+static void comdat_section(struct sym *s, const char *base, const char *flags, const char *type)
+{
+    const char *l = symlabel(s);
+    bprintf(&out, "\t.section %s.%s,\"%sG\",@%s,%s,comdat\n", base, l, flags, type, l);
+}
+
 static void emit_data(struct sym *s)
 {
     i64 size = tsize(s->ty), i;
@@ -8172,7 +8185,10 @@ static void emit_data(struct sym *s)
         int nb = strncmp(s->at.section, ".bss", 4) == 0;
         bprintf(&out, "\t.section %s,\"%s\",@%s\n", s->at.section,
                 isconst && !nb ? "a" : "aw", nb ? "nobits" : "progbits");
-    } else if (zero)
+    } else if (iscomdat(s))
+        comdat_section(s, zero ? ".bss" : isconst ? ".rodata" : ".data",
+                       isconst && !zero ? "a" : "aw", zero ? "nobits" : "progbits");
+    else if (zero)
         bputs(&out, "\t.bss\n");
     else if (isconst)
         bputs(&out, "\t.section .rodata\n");
@@ -8309,7 +8325,9 @@ static void place_functions(void)
     for (s = globals; s; s = s->gnext) {
         if (s->kind != SY_FUNC || !s->code.p)
             continue;
-        if (s->effsec)
+        if (iscomdat(s))
+            comdat_section(s, ".text", "ax", "progbits");
+        else if (s->effsec)
             bprintf(&out, "\t.section %s,\"ax\",@progbits\n", s->effsec);
         else
             bputs(&out, "\t.text\n");

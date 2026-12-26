@@ -4,7 +4,7 @@
 #   gen20.sh config      GMP・libiberty・gcc/ を stone の libc (libc30) と C++ の
 #                        header (cxxrt1) で configure し，生成物を揃える
 #   gen20.sh units <c|cxx>   生成器に要る単位の一覧 (「obj source」)
-#   gen20.sh objs <c|cxx>    その単位をホスト版の ncc2 と nas1 で .o にし，表を出す
+#   gen20.sh objs <c|cxx>    その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
 #   gen20.sh run <genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
@@ -136,7 +136,7 @@ obj1() {
     if ! "$HOSTCC" -E $lang -undef -nostdinc -include "$repo_root/stage020/predef-ncc2.h" -DHAVE_CONFIG_H "$@" $inc -isystem "$libc" \
         -o "$b.i" "$f" 2> "$b.err"; then st=pp
     elif ! "$h/ncc2" $flag -o "$b.s" "$b.i" 2> "$b.err"; then st=ncc2
-    elif ! "$h/nas1" -o "$b.o" "$b.s" 2> "$b.err"; then st=nas1
+    elif ! "$h/nas2" -o "$b.o" "$b.s" 2> "$b.err"; then st=nas2
     else st=ok; fi
     if [ $st = ok ]; then
         printf '%s\tok\t%s\n' "$o" "$(wc -c < "$b.o")"
@@ -166,7 +166,7 @@ objs() {
 link() {
     mkdir -p "$work/bin"
     # shellcheck disable=SC2046
-    "$h/nld1" -T stage020/app30.lds -o "$work/bin/${1#build/}" "$work/lib/libc30_posix_crt0_s.o" \
+    "$h/nld2" -T stage020/app30.lds -o "$work/bin/${1#build/}" "$work/lib/libc30_posix_crt0_s.o" \
         $(awk -v p="$1" '$1 == p && $2 == "cxx" { print $3 }' "$ref/units.txt" \
             | sed "s|/|_|g; s|^|$work/obj/|") \
         "$work/libiberty.a" "$work/lib/libc30.a" || die "結合できない: $1"
@@ -275,8 +275,8 @@ iberty() {
     "$HOSTCC" -E -std=gnu89 -undef -nostdinc -include stage020/predef-ncc2.h -DHAVE_CONFIG_H \
         -I"$work/libiberty" -I"$src/include" -isystem "$libc" -o "$d/t.i" "$t"
     "$h/ncc2" -o "$d/t.s" "$d/t.i"
-    "$h/nas1" -o "$d/t.o" "$d/t.s"
-    "$h/nld1" -T stage020/app30.lds -o "$d/root/t" "$work/lib/libc30_posix_crt0_s.o" "$d/t.o" \
+    "$h/nas2" -o "$d/t.o" "$d/t.s"
+    "$h/nld2" -T stage020/app30.lds -o "$d/root/t" "$work/lib/libc30_posix_crt0_s.o" "$d/t.o" \
         "$work/libiberty.a" "$work/lib/libc30.a"
     echo t > "$d/root/boot"
     OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
