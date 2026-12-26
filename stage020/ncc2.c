@@ -1372,6 +1372,9 @@ static int is_declstart(struct token *t)
         case K_AUTO: case K_EXTERN: case K_REGISTER: case K_STATIC: case K_TYPEDEF:
         case K_INLINE: case K_STATIC_ASSERT:
             return 1;
+        case K_EXTENSION:
+            /* 宣言にも式 (__extension__ ({ ... })) にも付く。次の字句で決まる */
+            return is_declstart(t + 1);
         }
     }
     return is_typename(t);

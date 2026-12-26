@@ -1,0 +1,178 @@
+// <list> --- 双方向の連結リスト (C++98 23.2.2 の部分集合)
+#ifndef _CXX_LIST
+#define _CXX_LIST
+
+#include <cstddef>
+#include <iterator>
+
+namespace std
+{
+  struct __list_link
+  {
+    __list_link *next;
+    __list_link *prev;
+  };
+
+  template <class T>
+  struct __list_node : public __list_link
+  {
+    T value;
+    __list_node (const T &v) : value (v) {}
+  };
+
+  template <class T, class R, class P>
+  struct __list_iterator
+  {
+    typedef bidirectional_iterator_tag iterator_category;
+    typedef T value_type;
+    typedef ptrdiff_t difference_type;
+    typedef P pointer;
+    typedef R reference;
+    typedef __list_iterator<T, T &, T *> iterator;
+
+    __list_link *m_p;
+
+    __list_iterator () : m_p (0) {}
+    explicit __list_iterator (__list_link *p) : m_p (p) {}
+    __list_iterator (const iterator &o) : m_p (o.m_p) {}
+
+    R operator* () const { return static_cast<__list_node<T> *> (m_p)->value; }
+    P operator-> () const { return &static_cast<__list_node<T> *> (m_p)->value; }
+    __list_iterator &
+    operator++ ()
+    {
+      m_p = m_p->next;
+      return *this;
+    }
+    __list_iterator
+    operator++ (int)
+    {
+      __list_iterator t (*this);
+      m_p = m_p->next;
+      return t;
+    }
+    __list_iterator &
+    operator-- ()
+    {
+      m_p = m_p->prev;
+      return *this;
+    }
+    __list_iterator
+    operator-- (int)
+    {
+      __list_iterator t (*this);
+      m_p = m_p->prev;
+      return t;
+    }
+    bool operator== (const __list_iterator &o) const { return m_p == o.m_p; }
+    bool operator!= (const __list_iterator &o) const { return m_p != o.m_p; }
+  };
+
+  template <class T>
+  class list
+  {
+  public:
+    typedef T value_type;
+    typedef T &reference;
+    typedef const T &const_reference;
+    typedef __list_iterator<T, T &, T *> iterator;
+    typedef __list_iterator<T, const T &, const T *> const_iterator;
+    typedef size_t size_type;
+
+    list () { init (); }
+    explicit list (size_type n)
+    {
+      init ();
+      for (; n > 0; n--)
+	push_back (T ());
+    }
+    list (const list &o)
+    {
+      init ();
+      append (o);
+    }
+    ~list () { clear (); }
+
+    list &
+    operator= (const list &o)
+    {
+      if (this != &o)
+	{
+	  clear ();
+	  append (o);
+	}
+      return *this;
+    }
+
+    iterator begin () { return iterator (m_h.next); }
+    const_iterator begin () const { return const_iterator (m_h.next); }
+    iterator end () { return iterator (&m_h); }
+    const_iterator
+    end () const
+    {
+      return const_iterator (const_cast<__list_link *> (&m_h));
+    }
+    size_type size () const { return m_n; }
+    bool empty () const { return m_n == 0; }
+    reference front () { return *begin (); }
+    reference back () { return *--end (); }
+
+    // p の前に入れ，入れた所を返す
+    iterator
+    insert (iterator p, const T &v)
+    {
+      __list_node<T> *n = new __list_node<T> (v);
+      n->next = p.m_p;
+      n->prev = p.m_p->prev;
+      p.m_p->prev->next = n;
+      p.m_p->prev = n;
+      m_n++;
+      return iterator (n);
+    }
+
+    // p を除き，次を返す
+    iterator
+    erase (iterator p)
+    {
+      __list_node<T> *n = static_cast<__list_node<T> *> (p.m_p);
+      iterator r (n->next);
+      n->prev->next = n->next;
+      n->next->prev = n->prev;
+      delete n;
+      m_n--;
+      return r;
+    }
+
+    void push_back (const T &v) { insert (end (), v); }
+    void push_front (const T &v) { insert (begin (), v); }
+    void pop_back () { erase (--end ()); }
+    void pop_front () { erase (begin ()); }
+
+    void
+    clear ()
+    {
+      while (m_n)
+	pop_front ();
+    }
+
+  private:
+    __list_link m_h;		// 環の頭。値を持たない
+    size_type m_n;
+
+    void
+    init ()
+    {
+      m_h.next = m_h.prev = &m_h;
+      m_n = 0;
+    }
+
+    void
+    append (const list &o)
+    {
+      for (const_iterator i = o.begin (); i != o.end (); ++i)
+	push_back (*i);
+    }
+  };
+}
+
+#endif

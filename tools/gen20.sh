@@ -1,0 +1,167 @@
+#!/bin/sh
+# GCC 7.5.0 の生成器 (gen*) を ncc2 で組む (docs/stage020-cxx.md 6 章)。
+#
+#   gen20.sh config      GMP・libiberty・gcc/ を stone の libc (libc30) と C++ の
+#                        header (cxxrt1) で configure し，生成物を揃える
+#   gen20.sh units <c|cxx>   生成器に要る単位の一覧 (「obj source」)
+#   gen20.sh objs <c|cxx>    その単位をホスト版の ncc2 と nas1 で .o にし，表を出す
+#
+#   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
+#                        gcc で組んだものと比べる
+#
+# 先に tools/fetch.sh gcc7 / gmp / mpfr / mpc，tools/gcc7.sh build / units (host の
+# g++ で組んだ基準) と tools/ncc20.sh host が要る。作業の置き場は tmp/gen20。
+#
+# configure は host で走らせる。host の size_t は 64 bit なので，cxxrt1 の operator
+# new の宣言を g++ に受けさせるために -fpermissive を付ける (configure だけ)。答を stone に合わせる方法は GCC 4.7.4 の時
+# (tools/gcc17.sh の configure) と同じで，見出しは stone のものだけを見せ，
+# 語長は cache 変数で，関数の有無は libc30 の記号表から与える。
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+ext="$repo_root/docs/external"
+src="$ext/gcc7"
+work="$repo_root/tmp/gen20"
+ref="$repo_root/tmp/g7"
+libc="$repo_root/stage020/libc30/include"
+cxx="$repo_root/stage020/cxxrt1/include"
+h="$repo_root/tmp/ncc2/host"
+HOSTCC=${HOSTCC:-gcc}
+jobs=${STONE_GEN20_JOBS:-$(nproc)}
+
+die() { echo "gen20.sh: $*" >&2; exit 1; }
+
+# <作業> の下で <configure> を stone の libc に合わせて走らせる
+configure() {
+    d=$1
+    conf=$2
+    shift 2
+    rm -rf "${work:?}/$d"
+    mkdir -p "$work/$d"
+    # shellcheck disable=SC2046
+    (cd "$work/$d" && env CPPFLAGS="-nostdinc -isystem $libc" \
+        ac_cv_sizeof_short=2 ac_cv_sizeof_int=4 ac_cv_sizeof_long=4 \
+        ac_cv_sizeof_long_long=8 ac_cv_sizeof_void_p=4 ac_cv_sizeof_dev_t=4 \
+        ac_cv_sizeof_ino_t=4 ac_cv_c_bigendian=no ac_cv_c_stack_direction=-1 \
+        liberty_cv_uint64='unsigned long long' GMPINC="-I$work/gmp" \
+        $(sh "$repo_root/tools/gcc17.sh" func-cache "$work" "$conf") \
+        sh "$conf" "$@" > configure.log 2>&1) \
+        || die "configure が落ちた ($work/$d/configure.log)"
+    echo "configured $d" >&2
+}
+
+config() {
+    [ -s "$ref/units.txt" ] || die "host で組んだ基準が無い (sh tools/gcc7.sh build; sh tools/gcc7.sh units)"
+    mkdir -p "$work"
+    sh tools/ncc20.sh lib "$work/lib"
+    # libc30 が定義する関数。ncc2 の .o は標準の ELF なので host の readelf で読める
+    readelf -Ws "$work/lib"/*.o 2> /dev/null \
+        | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" { print $8 }' | sort -u > "$work/libc.funcs"
+    triple=$(sh "$src/config.guess")
+    # gmp.h は limb を 32 bit にする。中身は使わない (GCC の system.h が読むだけ)
+    rm -rf "$work/gmp"
+    mkdir -p "$work/gmp"
+    (cd "$work/gmp" && env ac_cv_sizeof_unsigned_long=4 ac_cv_sizeof_mp_limb_t=4 \
+        ac_cv_sizeof_unsigned=4 ac_cv_sizeof_unsigned_short=2 ac_cv_sizeof_void_p=4 \
+        sh "$ext/gmp/configure" --host=none-unknown-elf --build="$triple" \
+        --disable-assembly --disable-shared CC="$HOSTCC" CC_FOR_BUILD="$HOSTCC" \
+        > configure.log 2>&1) || die "gmp の configure が落ちた ($work/gmp/configure.log)"
+    grep -q 'define GMP_LIMB_BITS *32$' "$work/gmp/gmp.h" || die "gmp.h の limb が 32 bit でない"
+    configure libiberty "$src/libiberty/configure" --srcdir="$src/libiberty"
+    configure libcpp "$src/libcpp/configure" --srcdir="$src/libcpp" --disable-nls \
+        CXX="g++ -std=gnu++98 -nostdinc++ -isystem $cxx" CXXFLAGS='-O0 -w -fpermissive'
+    configure gcc "$src/gcc/configure" --srcdir="$src/gcc" --build="$triple" --host="$triple" \
+        --target=riscv32-unknown-elf --enable-languages=c,c++ --disable-plugin \
+        --disable-nls --disable-shared CFLAGS='-O0 -w' CXXFLAGS='-O0 -w -fpermissive' \
+        CXX="g++ -std=gnu++98 -nostdinc++ -isystem $cxx"
+    # 生成器が読む生成物は，host の基準から写す。auto-host.h だけが stone の
+    # libc に依る
+    mv "$work/gcc/auto-host.h" "$work/auto-host.h"
+    (cd "$ref/obj/gcc" && cp ./*.h ./*.c ./*.def gtyp-input.list "$work/gcc/" 2> /dev/null) || true
+    mv "$work/auto-host.h" "$work/gcc/auto-host.h"
+    [ -s "$work/gcc/options.h" ] || die "host の生成物が写せていない"
+    echo "config: 関数 $(wc -l < "$work/libc.funcs") 個の libc に合わせた" >&2
+}
+
+# 生成器に結合される単位。host の結合では glibc が持つ関数 (getopt・fnmatch) を
+# glibc から取っているので，libiberty のものを足す
+units() {
+    case "$1" in c) k=cc ;; cxx) k=cxx ;; *) die "units c|cxx" ;; esac
+    {
+    awk -v k="$k" '$1 ~ /^build\// && $2 == k { print $3, $4 }' "$ref/units.txt"
+    if [ "$k" = cc ]; then
+        printf 'libiberty/%s.o libiberty/%s.c\n' \
+            getopt getopt getopt1 getopt1 fnmatch fnmatch
+    fi
+    } | sort -u
+}
+
+# 1 単位を .o にし，「obj 状態 大きさ」を出す
+obj1() {
+    k=$1; o=$2; s=$3
+    case "$s" in
+    libiberty/*) inc="-I$work/libiberty -I$src/include" ;;
+    libcpp/*) inc="-I$work/libcpp -I$src/libcpp -I$src/include -I$src/libcpp/include" ;;
+    *) inc="-DIN_GCC -DCROSS_DIRECTORY_STRUCTURE -DGENERATOR_FILE -I$work/gcc -I$src/gcc -I$src/include -I$src/libcpp/include -I$work/gmp" ;;
+    esac
+    f="$src/$s"
+    [ -f "$f" ] || f="$work/gcc/$s"     # 生成した単位
+    b="$work/obj/$(echo "${o%.o}" | tr / _)"
+    lang="-x c -std=gnu89"; flag=
+    if [ "$k" = cxx ]; then lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++'; fi
+    # shellcheck disable=SC2086
+    if ! "$HOSTCC" -E $lang -undef -nostdinc -include "$repo_root/stage020/predef-ncc2.h" -DHAVE_CONFIG_H $inc -isystem "$libc" \
+        -o "$b.i" "$f" 2> "$b.err"; then st=pp
+    elif ! "$h/ncc2" $flag -o "$b.s" "$b.i" 2> "$b.err"; then st=ncc2
+    elif ! "$h/nas1" -o "$b.o" "$b.s" 2> "$b.err"; then st=nas1
+    else st=ok; fi
+    if [ $st = ok ]; then
+        printf '%s\tok\t%s\n' "$o" "$(wc -c < "$b.o")"
+    else
+        printf '%s\t%s\t%s\n' "$o" "$st" "$(head -n 1 "$b.err" | sed "s|$repo_root/||g")"
+    fi
+}
+
+objs() {
+    [ -s "$work/gcc/auto-host.h" ] || die "configure していない (gen20.sh config)"
+    mkdir -p "$work/obj"
+    units "$1" > "$work/units-$1.txt"
+    sed "s|^|$1 |" "$work/units-$1.txt" | xargs -P "$jobs" -n 3 sh tools/gen20.sh obj1 \
+        | LC_ALL=C sort > "$work/objs-$1.txt"
+    cat "$work/objs-$1.txt"
+    ! awk -F'\t' '$2 != "ok" { bad = 1 } END { exit !bad }' "$work/objs-$1.txt"
+}
+
+iberty() {
+    d="$work/iberty"
+    rm -rf "$d"
+    mkdir -p "$d/root"
+    t=tests/stage020/gcc/iberty.c
+    hb=$(echo "$ref"/obj/build-*/libiberty)
+    "$HOSTCC" -w -DHAVE_CONFIG_H -I"$hb" -I"$src/include" -funsigned-char -o "$d/host" "$t" \
+        "$hb/libiberty.a" || die "ホストで組めない: $t"
+    "$d/host" > "$d/host.out"
+    "$HOSTCC" -E -std=gnu89 -undef -nostdinc -include stage020/predef-ncc2.h -DHAVE_CONFIG_H \
+        -I"$work/libiberty" -I"$src/include" -isystem "$libc" -o "$d/t.i" "$t"
+    "$h/ncc2" -o "$d/t.s" "$d/t.i"
+    "$h/nas1" -o "$d/t.o" "$d/t.s"
+    # shellcheck disable=SC2046
+    "$h/nld1" -T stage020/app30.lds -o "$d/root/t" "$work/lib/libc30_posix_crt0_s.o" "$d/t.o" \
+        $(awk '{ print $1 }' "$work/units-c.txt" | sed "s|/|_|g; s|^|$work/obj/|") \
+        "$work/lib/libc30.a"
+    echo t > "$d/root/boot"
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    diff -u "$d/host.out" "$d/out.console" && echo "ok    iberty"
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+config) config ;;
+units) units "$1" ;;
+obj1) obj1 "$@" ;;
+objs) objs "$1" ;;
+iberty) iberty ;;
+*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | iberty}" >&2; exit 2 ;;
+esac
