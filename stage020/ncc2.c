@@ -636,6 +636,29 @@ struct sdef {
     /* C++ */
     struct scope *in;       /* 宣言された有効範囲 */
     struct scope *sc;       /* クラスの有効範囲 */
+    struct type *self;      /* このクラスの型 */
+    struct base *bases;
+    i64 dsize;              /* 末尾の詰め物を除いた大きさ (基底として置く時) */
+    int isempty;
+    int pod;
+    int hasprivate;
+    int poly;               /* 仮想関数表を持つ */
+    struct sym **vtab;      /* 表の欄の関数 */
+    int nvt;
+    struct sym *keyfn;      /* 表を出す単位を決める関数 */
+    struct sym *vtsym;      /* 表の変数 */
+    struct sym *d0;         /* 解体して返却する関数 */
+    struct sym *convs;      /* 変換関数の並び (sym.nextconv) */
+    int userctor, usercopy, userassign, userdtor;   /* 利用者が宣言した */
+    int ntctor, ntcopy, ntassign, ntdtor;           /* 自明でない */
+    struct sym *special[4]; /* コンパイラが作ったもの (SP_*) */
+};
+
+/* 基底クラス */
+struct base {
+    struct type *ty;
+    i64 off;
+    struct base *next;
 };
 
 struct param {
@@ -657,6 +680,7 @@ struct type {
     int variadic;
     int proto;              /* 原型がある */
     struct type *ptrto;     /* この型へのポインタ (使い回す) */
+    int memq;               /* C++: メンバ関数の修飾 */
 };
 
 static struct type ty_void;
@@ -910,7 +934,8 @@ static int compatible(struct type *a, struct type *b)
 
 /* ==== 記号 ==== */
 
-enum { SY_VAR, SY_FUNC, SY_TYPEDEF, SY_ENUMC, SY_TAG, SY_NAMESPACE, SY_TEMPLATE };
+enum { SY_VAR, SY_FUNC, SY_TYPEDEF, SY_ENUMC, SY_TAG, SY_NAMESPACE, SY_TEMPLATE,
+       SY_FIELD };
 enum { SC_NONE, SC_STATIC, SC_EXTERN, SC_AUTO, SC_REGISTER, SC_TYPEDEF };
 
 /* 属性 (__attribute__) のうち生成に効くもの (docs/stage018-ncc.md 4.8) */
@@ -982,6 +1007,12 @@ struct sym {
     struct scope *nsscope;  /* SY_NAMESPACE */
     int externc;            /* C の結合 */
     struct ient *constinit; /* const の変数の初期化子 (constvar) */
+    struct type *cls;       /* メンバ関数のクラス */
+    struct type *fty;       /* this を最初の仮引数に持つ型 */
+    struct sym *nextconv;
+    int vidx;               /* 仮想関数表の欄 */
+    unsigned isstaticmem : 1, isvirt : 1, ispure : 1, isctor : 1, isdtor : 1, isconv : 1,
+        isexplicit : 1, ismutable : 1, isimplicit : 1, isdeleting : 1, isinjected : 1;
 };
 
 /* 有効範囲。C では名前の束縛を戻すためにだけ使う。C++ では名前空間と
@@ -1000,6 +1031,7 @@ struct scope {
     int kind;
     struct name *name;      /* 名前空間・クラスの名前 (0 は無名) */
     struct usingns *usings; /* using namespace されたもの */
+    struct type *cls;       /* SCP_CLASS */
 };
 
 static struct scope *curscope;
@@ -1075,7 +1107,12 @@ enum {
     N_NEG, N_ASSIGN, N_OPASSIGN, N_PREINC, N_POSTINC, N_ADDR, N_DEREF, N_MEMBER,
     N_CALL, N_CAST, N_COND, N_COMMA, N_PSUB, N_STMTEXPR, N_VASTART, N_VAARG, N_VAEND,
     N_VACOPY, N_LABELADDR, N_BUILTIN, N_INITLIST, N_COMPLIT,
-    N_OVL,                  /* C++: 多重定義の集まり (sym が最初の宣言)。解決で消える */
+    N_OVL,                  /* C++: 多重定義の集まり (sym が最初の宣言)。解決で消える。
+                             * a はオブジェクト，val はメンバか，val2 は修飾されているか */
+    N_OBJ,                  /* C++: 呼出し a が置き場 sym に作るクラスの値 */
+    N_CLEANUP,              /* C++: c を走らせ，a の値を取り，b を走らせる */
+    N_ADJPTR,               /* C++: 0 でなければ val を足したポインタ */
+    N_RETOBJ,               /* C++: 呼ぶ側が用意した戻り値の置き場 (左辺値) */
     /* 文 */
     S_BLOCK = 100, S_EXPR, S_IF, S_WHILE, S_DO, S_FOR, S_SWITCH, S_CASE, S_DEFAULT,
     S_BREAK, S_CONTINUE, S_RETURN, S_GOTO, S_LABEL, S_NULL, S_INIT, S_ASM
@@ -1259,6 +1296,28 @@ static struct type *declarator(struct type *base, struct name **name);
 static void static_assert_decl(void);
 
 static struct type *typename_(void);
+struct cleanup;
+static struct node *leave(struct node *s, struct cleanup *to);
+static struct node *loop_body(void);
+static struct node *switch_body(void);
+static struct node *cxx_return(struct node *s, struct type *rt);
+static struct node *cleanups_to(struct cleanup *from, struct cleanup *to);
+static struct cleanup *curclean, *loopclean, *breakclean;
+static struct temp *temps;
+static struct node *full_expr_or0(struct node *e);
+static void allclasses_add(struct type *t);
+static struct sym *lookup_class(struct type *t, struct name *n, i64 *off, struct type **in);
+static struct sym *curfn;       /* 解析中の関数 */
+static int structkw;            /* 直前のクラスの予約語が class か */
+struct jumprec;
+static struct jumprec *gotos, *labels;
+static void note_jump(struct jumprec **l, struct node *go, struct name *n);
+static struct node *mkfuncname1(struct node *n);
+static struct node *cond_object(struct node *c, struct node *a, struct node *b);
+static struct node *new_expr(int global);
+static struct node *delete_expr(int global);
+static struct node *cxx_member(struct node *obj);
+static int condnest;
 static struct node *conv(struct node *n, struct type *ty);
 static struct node *decay(struct node *n);
 static struct node *mkvar(struct sym *s);
@@ -1424,6 +1483,8 @@ struct dspec {
     int sclass;
     struct type *ty;
     int isinline;
+    int isvirtual;          /* C++ */
+    int isexplicit;
     struct attrs at;
 };
 
@@ -1522,9 +1583,12 @@ static void declspec(struct dspec *d, int allow_sclass)
                 other = ptrto(&ty_void);
                 advance();
                 continue;
-            case K_TYPENAME: advance(); continue;
+            case K_TYPENAME: case K_MUTABLE: advance(); continue;
+            case K_VIRTUAL: d->isvirtual = 1; advance(); continue;
+            case K_EXPLICIT: d->isexplicit = 1; advance(); continue;
             case K_STRUCT: case K_UNION: case K_CLASS:
                 if (other) perr("型の指定が重なった");
+                structkw = t->id->kw == K_CLASS;
                 advance();
                 other = struct_decl(t->id->kw == K_UNION ? TY_UNION : TY_STRUCT);
                 continue;
@@ -1598,13 +1662,16 @@ static void declspec(struct dspec *d, int allow_sclass)
 
 /* ==== 構造体・共用体 ==== */
 
+static i64 layout_start;    /* C++: 基底と仮想関数表の後，メンバを置き始める位置 */
+static void cxx_class(struct type *t, int kind, int isclass);
+
 static struct member *find_member(struct type *t, struct name *n, i64 *off);
 
 /* 成員を並べる (psABI と GCC のビットフィールドの規則) */
 static void layout_struct(struct sdef *sd, int kind)
 {
     struct member *m;
-    i64 bitpos = 0, size = 0;
+    i64 bitpos = layout_start * 8, size = layout_start;
     int align = 1;
     for (m = sd->mem; m; m = m->next) {
         struct type *t = m->ty;
@@ -1659,6 +1726,7 @@ static void layout_struct(struct sdef *sd, int kind)
     if (sd->align > align)
         align = sd->align;
     sd->align = align;
+    sd->dsize = size;
     sd->size = (size + align - 1) / align * align;
     sd->complete = 1;
 }
@@ -1669,31 +1737,64 @@ static struct type *struct_decl(int kind)
     struct name *tag = 0;
     struct sym *s = 0;
     struct type *t;
+    int isclass = structkw;
     memset(&at, 0, sizeof at);
     parse_attrs(&at);
+    if (cxx) {
+        /* struct A::B: 既にあるクラスを指す */
+        long end;
+        struct sym *q = tok()->kind == T_IDENT && peekn(1)->kind == T_PUNCT
+            && peekn(1)->punct == P_SCOPE ? type_at(tp, &end) : 0;
+        if (q && isclassy(q->ty)) {
+            while (tp < end)
+                advance();
+            if (ispunct_('{') || ispunct_(':')) {
+                /* 入れ子のクラスを外で定義する */
+                struct scope *save = curscope;
+                curscope = q->ty->sd->in;
+                cxx_class(q->ty, kind, isclass);
+                curscope = save;
+            }
+            return q->ty;
+        }
+    }
     if (tok()->kind == T_IDENT) {
         tag = tok()->id;
         advance();
     }
     parse_attrs(&at);
-    if (tag && !ispunct_('{')) {
+    if (tag && !ispunct_('{') && !(cxx && ispunct_(':'))) {
         /* 参照，または前方宣言 (struct S;) */
         int fwd = ispunct_(';');
         s = tagof(tag);
         if (s && (!fwd || (cxx ? s->sc == curscope : s->level == level))) {
             if (s->ty->kind != kind)
                 perr("タグの種類が違う");
+            if (cxx && s->kind == SY_TYPEDEF)
+                return s->ty->sd->self ? s->ty->sd->self : s->ty;
             return s->ty;
         }
         t = newtype(kind, 0, 1);
         t->sd = xmalloc(sizeof(struct sdef));
         t->sd->tag = tag;
         t->sd->align = 1;
-        t->sd->in = curscope;
-        bind(tag, SY_TAG, t);
+        t->sd->self = t;
+        {
+            /* C++: 使うことで宣言されたクラスは，囲む名前空間か区間のもので
+             * ある (C++98 3.3.1) */
+            struct scope *save = curscope;
+            if (cxx && !fwd)
+                while (curscope->kind == SCP_CLASS
+                       || (curscope->kind == SCP_BLOCK && !curfn))
+                    curscope = curscope->up;
+            t->sd->in = curscope;
+            bind(tag, SY_TAG, t);
+            curscope = save;
+        }
         return t;
     }
-    expect_p('{');
+    if (!cxx)
+        expect_p('{');
     s = tag ? tagof(tag) : 0;
     if (s && (cxx ? s->sc == curscope : s->level == level) && !s->ty->sd->complete
         && s->ty->kind == kind)
@@ -1707,7 +1808,13 @@ static struct type *struct_decl(int kind)
         if (tag)
             bind(tag, SY_TAG, t);
     }
-    {
+    if (cxx) {
+        if (at.packed)
+            t->sd->packed = 1;
+        if (at.aligned > t->sd->align)
+            t->sd->align = at.aligned;
+        cxx_class(t, kind, isclass);
+    } else {
         struct member head, *tail = &head;
         head.next = 0;
         while (!accept_p('}')) {
@@ -1785,7 +1892,8 @@ static struct type *struct_decl(int kind)
         t->sd->align = at.aligned;
     if (at.transparent_union)
         t->sd->packed |= 2;
-    layout_struct(t->sd, kind);
+    if (!cxx || at.packed || at.aligned)
+        layout_struct(t->sd, kind);
     return t;
 }
 
@@ -1906,6 +2014,8 @@ static struct type *enum_decl(void)
 /* ==== 宣言子 ==== */
 
 static struct param *param_list(int *variadic, int *proto);
+static int declscope_is_class(void);
+static struct scope *declscope; /* 直前の宣言子の名前が修飾されていれば，その範囲 */
 
 /* 宣言子の後ろの [] と () */
 static struct type *suffixes(struct type *base)
@@ -1933,9 +2043,20 @@ static struct type *suffixes(struct type *base)
     if (ispunct_('(') && !(cxx && !is_paramlist(tp + 1))) {
         struct type *t = newtype(TY_FUNC, 1, 1);
         advance();
-        t->params = param_list(&t->variadic, &t->proto);
-        if (cxx)
-            exception_spec();
+        {
+            struct scope *savesc = declscope;
+            t->params = param_list(&t->variadic, &t->proto);
+            declscope = savesc;
+        }
+        while (cxx && (iskw(K_THROW) || iskw(K_CONST) || iskw(K_VOLATILE))) {
+            /* メンバ関数の修飾 */
+            if (accept_kw(K_CONST))
+                t->memq |= Q_CONST;
+            else if (accept_kw(K_VOLATILE))
+                t->memq |= Q_VOLATILE;
+            else
+                exception_spec();
+        }
         base = suffixes(base);
         if (base->kind == TY_ARRAY || base->kind == TY_FUNC)
             perr("配列や関数を返す関数は書けない");
@@ -1989,9 +2110,17 @@ static struct type *declarator(struct type *base, struct name **name)
         ph->ptrto = 0;
         return inner;
     }
-    if (cxx)
+    if (cxx) {
         *name = declname();
-    else if (tok()->kind == T_IDENT) {
+        if (declscope_is_class()) {
+            /* A::f の後ろの仮引数は，A の中から名前を探す */
+            struct scope *save = curscope;
+            curscope = declscope;
+            base = suffixes(base);
+            curscope = save;
+            return base;
+        }
+    } else if (tok()->kind == T_IDENT) {
         *name = tok()->id;
         advance();
     }
@@ -2082,7 +2211,6 @@ static struct type *typename_(void)
 
 /* ==== 式: 型の変換と定数の畳込み ==== */
 
-static struct sym *curfn;           /* 解析中の関数 */
 static struct strlit *strlits;
 static struct strlit **strtail = &strlits;
 static int nstrlit;
@@ -2159,7 +2287,9 @@ static void note_write(struct node *lv)
 static int is_lvalue(struct node *n)
 {
     return n->op == N_VAR || n->op == N_DEREF || n->op == N_MEMBER || n->op == N_STR
-        || n->op == N_COMPLIT
+        || n->op == N_COMPLIT || n->op == N_RETOBJ
+        || (cxx && (n->op == N_ASSIGN || n->op == N_OPASSIGN || n->op == N_PREINC)
+            && n->a && !isclassy(n->ty))
         || (cxx && n->op == N_COMMA && is_lvalue(n->b))
         || (cxx && n->op == N_COND && n->val2 != 1 && is_lvalue(n->b) && is_lvalue(n->c)
             && sametype(n->b->ty, n->ty, 0) && sametype(n->c->ty, n->ty, 0))
@@ -2420,8 +2550,30 @@ static struct node *ptradd(int op, struct node *p, struct node *i)
 static struct node *binop(int op, struct node *a, struct node *b)
 {
     struct type *t;
+    if (cxx) {
+        struct node *u = try_operator(opname(op), a, b);
+        if (u)
+            return u;
+        a = to_scalar(a);
+        b = to_scalar(b);
+        if (a->op == N_OVL)
+            a = mkaddr(a);
+        if (b->op == N_OVL)
+            b = mkaddr(b);
+    }
     a = decay(a);
     b = decay(b);
+    if (cxx && isptr(a->ty) && isptr(b->ty) && op >= N_EQ && op <= N_GE
+        && isclassy(a->ty->base) && isclassy(b->ty->base) && a->ty->base->sd != b->ty->base->sd) {
+        /* 派生と基底へのポインタの比較は，基底に揃える */
+        i64 off;
+        if (a->ty->base->sd->complete && b->ty->base->sd->complete) {
+            if (derives(a->ty->base, b->ty->base, &off))
+                a = adjust_ptr(a, b->ty, off);
+            else if (derives(b->ty->base, a->ty->base, &off))
+                b = adjust_ptr(b, a->ty, off);
+        }
+    }
     switch (op) {
     case N_ADD:
         if (isptr(a->ty) && isint(b->ty))
@@ -2520,6 +2672,26 @@ static struct node *assign_conv(struct node *r, struct type *lt)
         r = pick_overload(r, lt);
     if (lt->kind == TY_REF)
         return bind_ref(r, lt);
+    if (cxx && isclassy(lt)) {
+        i64 off;
+        if (isclassy(r->ty) && derives(r->ty, lt, &off))
+            return off || r->ty->sd != lt->sd ? subobject(r, unqual(lt), off) : r;
+        return make_object(lt, &r, 1);
+    }
+    if (cxx && isclassy(r->ty) && lt->kind != TY_VOID) {
+        int rank;
+        struct sym *cf = find_conversion(r->ty, lt, &rank);
+        if (!cf)
+            perr("クラスからの変換が無い");
+        r = call_conversion(r, cf);
+    }
+    if (cxx && isptr(lt) && isclassy(lt->base) && lt->base->sd->complete) {
+        struct node *p = decay(r);
+        i64 off;
+        if (isptr(p->ty) && isclassy(p->ty->base) && p->ty->base->sd != lt->base->sd
+            && p->ty->base->sd->complete && derives(p->ty->base, lt->base, &off))
+            return adjust_ptr(p, lt, off);
+    }
     r = decay(r);
     if (lt->kind == TY_STRUCT || lt->kind == TY_UNION) {
         if (!compatible(unqual(r->ty), unqual(lt)))
@@ -2575,6 +2747,15 @@ static struct node *mkaddr(struct node *e)
     }
     if (e->op == N_DEREF)
         return conv(e->a, ptrto(e->ty));
+    if (cxx && (e->op == N_ASSIGN || e->op == N_OPASSIGN || e->op == N_PREINC)
+        && !isclassy(e->ty)) {
+        /* 代入と前置の ++ は左辺値を返す。番地を 1 度だけ求める */
+        struct sym *t = newtemp(ptrto(e->a->ty));
+        struct node *w = xmalloc(sizeof(struct node));
+        *w = *e;
+        w->a = mkderef(mkvar(t));
+        return mkcomma(mkassign(mkvar(t), mkaddr(e->a)), mkcomma(w, mkvar(t)));
+    }
     if (cxx && (e->op == N_COMMA || e->op == N_COND) && is_lvalue(e)) {
         /* 左辺値になるカンマ式と条件式: 番地の式に直す */
         n = mknode(e->op, ptrto(e->ty));
@@ -2585,7 +2766,12 @@ static struct node *mkaddr(struct node *e)
         return n;
     }
     if (cxx && e->op == N_OVL)
-        perr("多重定義された関数のどれを指すか決まらない");
+        return mkaddr(mkfuncname1(e));
+    if (cxx && isclassy(e->ty) && !is_lvalue(e)) {
+        n = mknode(N_ADDR, ptrto(e->ty));   /* クラスの値は置き場を持つ */
+        n->a = e;
+        return n;
+    }
     if (!is_lvalue(e))
         perr("左辺値でないものの番地を取った");
     if (e->op == N_VAR)
@@ -2848,6 +3034,14 @@ static struct node *postfix_tail(struct node *n)
         if (accept_p('[')) {
             struct node *i = expr();
             expect_p(']');
+            if (cxx && isclassy(n->ty)) {
+                struct node *u = try_operator("[]", n, i);
+                if (u) {
+                    n = u;
+                    continue;
+                }
+                n = to_scalar(n);
+            }
             n = mkderef(binop(N_ADD, n, i));
             continue;
         }
@@ -2855,6 +3049,22 @@ static struct node *postfix_tail(struct node *n)
             n = funcall(n);
             continue;
         }
+        if (cxx && accept_p('.')) {
+            n = cxx_member(n);
+            continue;
+        }
+        if (cxx && accept_p(P_ARROW)) {
+            while (isclassy(n->ty)) {
+                struct node *u = try_operator("->", n, 0);
+                if (!u)
+                    perr("operator-> を持たないクラスの ->");
+                n = u;
+            }
+            n = cxx_member(mkderef(n));
+            continue;
+        }
+        if (cxx && (ispunct_(P_DOTSTAR) || ispunct_(P_ARROWSTAR)))
+            perr("メンバへのポインタは扱わない");
         if (accept_p('.')) {
             n = mkmember(n, expect_ident());
             continue;
@@ -2867,6 +3077,13 @@ static struct node *postfix_tail(struct node *n)
             int dec = ispunct_(P_DEC);
             struct node *m;
             advance();
+            if (cxx) {
+                m = try_operator(dec ? "--" : "++", n, mknum(0, &ty_int));
+                if (m) {
+                    n = m;
+                    continue;
+                }
+            }
             if (!is_lvalue(n))
                 perr("++ / -- の被演算子が左辺値でない");
             m = mknode(N_POSTINC, n->ty);
@@ -2901,6 +3118,11 @@ static struct node *unary_expr(void)
             struct node *e, *m;
             advance();
             e = unary_expr();
+            if (cxx) {
+                m = try_operator(t->punct == P_DEC ? "--" : "++", e, 0);
+                if (m)
+                    return m;
+            }
             if (!is_lvalue(e))
                 perr("++ / -- の被演算子が左辺値でない");
             m = mknode(N_PREINC, e->ty);
@@ -2923,9 +3145,17 @@ static struct node *unary_expr(void)
         }
         case '&':
             advance();
+            if (cxx) {
+                struct node *e = cast_expr(), *u = try_operator("&", e, 0);
+                return u ? u : mkaddr(e);
+            }
             return mkaddr(cast_expr());
         case '*':
             advance();
+            if (cxx) {
+                struct node *e = cast_expr(), *u = try_operator("*", e, 0);
+                return u ? u : mkderef(to_scalar(e));
+            }
             return mkderef(cast_expr());
         case '+':
             advance();
@@ -2933,7 +3163,14 @@ static struct node *unary_expr(void)
         case '-': {
             struct node *e;
             advance();
-            e = promote(cast_expr());
+            e = cast_expr();
+            if (cxx) {
+                struct node *u = try_operator("-", e, 0);
+                if (u)
+                    return u;
+                e = to_scalar(e);
+            }
+            e = promote(e);
             if (!isarith(e->ty))
                 perr("単項 - の被演算子が算術型でない");
             if (isflt(e->ty)) {
@@ -2950,7 +3187,14 @@ static struct node *unary_expr(void)
         case '~': {
             struct node *e, *n;
             advance();
-            e = promote(cast_expr());
+            e = cast_expr();
+            if (cxx) {
+                struct node *u = try_operator("~", e, 0);
+                if (u)
+                    return u;
+                e = to_scalar(e);
+            }
+            e = promote(e);
             if (!isint(e->ty))
                 perr("~ の被演算子が整数でない");
             if (e->op == N_NUM)
@@ -2962,7 +3206,14 @@ static struct node *unary_expr(void)
         case '!': {
             struct node *e, *n;
             advance();
-            e = decay(cast_expr());
+            e = cast_expr();
+            if (cxx) {
+                struct node *u = try_operator("!", e, 0);
+                if (u)
+                    return u;
+                e = to_scalar(e);
+            }
+            e = decay(e);
             if (!isscalar(e->ty))
                 perr("! の被演算子がスカラーでない");
             if (e->op == N_NUM && isflt(e->ty))
@@ -2974,6 +3225,15 @@ static struct node *unary_expr(void)
             return n;
         }
         }
+    }
+    if (cxx && (iskw(K_NEW) || iskw(K_DELETE)
+                || (ispunct_(P_SCOPE) && peekn(1)->kind == T_KW
+                    && (peekn(1)->id->kw == K_NEW || peekn(1)->id->kw == K_DELETE)))) {
+        int global = accept_p(P_SCOPE);
+        if (accept_kw(K_NEW))
+            return new_expr(global);
+        advance();
+        return delete_expr(global);
     }
     if (t->kind == T_KW && t->id->kw == K_SIZEOF) {
         advance();
@@ -3017,6 +3277,8 @@ static struct node *cast_expr(void)
         if (ispunct_('{'))
             return postfix_tail(compound_literal(t));
         e = cast_expr();
+        if (cxx)
+            return explicit_cast(e, t);
         if (t->kind == TY_STRUCT || t->kind == TY_UNION) {
             /* 同じ型へのキャストは何もしない (GCC の拡張) */
             if (compatible(unqual(e->ty), unqual(t)))
@@ -3069,12 +3331,16 @@ static struct node *bin_expr(int minprec)
 {
     struct node *l = cast_expr();
     for (;;) {
-        int op, p = binprec(&op);
+        int op = 0, p = binprec(&op);
         struct node *r;
         if (!p || p < minprec)
             return l;
         advance();
+        if (op == N_LAND || op == N_LOR)
+            condnest++;
         r = bin_expr(p + 1);
+        if (op == N_LAND || op == N_LOR)
+            condnest--;
         l = binop(op, l, r);
     }
 }
@@ -3122,7 +3388,8 @@ static struct node *cond_expr(void)
     int elvis = 0;
     if (!accept_p('?'))
         return c;
-    c = decay(c);
+    c = decay(to_scalar(c));
+    condnest++;
     if (!isscalar(c->ty))
         perr("?: の条件がスカラーでない");
     if (ispunct_(':')) {
@@ -3130,9 +3397,34 @@ static struct node *cond_expr(void)
         a = c;
         elvis = 1;
     } else
-        a = decay(expr());
+        a = cxx ? expr() : decay(expr());
     expect_p(':');
-    b = decay(cond_expr());
+    b = cxx ? assign_expr() : decay(cond_expr());
+    condnest--;
+    if (cxx) {
+        if (is_lvalue(a) && is_lvalue(b) && !elvis && a->ty->kind != TY_ARRAY
+            && sametype(a->ty, b->ty, 0)) {
+            /* 両方が同じ型の左辺値なら，結果も左辺値 */
+            if (eval_int(c, &cv) && !isclassy(a->ty))
+                return cv ? a : b;
+            n = mknode(N_COND, a->ty);
+            n->a = c;
+            n->b = a;
+            n->c = b;
+            return n;
+        }
+        if (isclassy(a->ty) || isclassy(b->ty)) {
+            /* 片方のクラスに揃える */
+            if (!isclassy(a->ty) || (isclassy(b->ty) && derive_depth(a->ty, b->ty) > 0))
+                a = assign_conv(a, unqual(b->ty));
+            else if (!isclassy(b->ty) || derive_depth(b->ty, a->ty) > 0)
+                b = assign_conv(b, unqual(a->ty));
+            if (nontrivial(a->ty))
+                return cond_object(c, a, b);
+        }
+        a = decay(a);
+        b = decay(b);
+    }
     if (cxx && isarith(a->ty) && sametype(a->ty, b->ty, 1)) {
         t = unqual(a->ty);      /* 同じ型なら昇格しない (C++98 5.16) */
     } else if (isarith(a->ty) && isarith(b->ty)) {
@@ -3200,6 +3492,13 @@ static int assignop(int *op)
     return 0;
 }
 
+static const char *ncc_opassign(int op)
+{
+    static char b[8];
+    sprintf(b, "%s=", opname(op));
+    return b;
+}
+
 static struct node *assign_expr(void)
 {
     struct node *l = cond_expr(), *r, *n;
@@ -3209,11 +3508,29 @@ static struct node *assign_expr(void)
     advance();
     if (l->op == N_OVL)
         perr("関数の名前には代入できない");
+    if (cxx && isclassy(l->ty)) {
+        const char *nm = op ? opname(op) : "";
+        char ob[8];
+        r = assign_expr();
+        sprintf(ob, "%s=", nm);
+        n = op || l->ty->sd->userassign ? try_operator(ob, l, r) : 0;
+        if (n)
+            return n;
+        if (op)
+            perr("クラスの複合代入の演算子が無い");
+        return assign_object(l, r);
+    }
     if (!is_lvalue(l))
         perr("代入の左辺が左辺値でない");
     if (l->ty->kind == TY_ARRAY || l->ty->kind == TY_FUNC)
         perr("配列や関数には代入できない");
     r = assign_expr();
+    if (cxx && op) {
+        n = try_operator(ncc_opassign(op), l, r);
+        if (n)
+            return n;
+        r = to_scalar(r);
+    }
     note_write(l);
     if (op == 0) {
         n = mknode(N_ASSIGN, unqual(l->ty));
@@ -3571,7 +3888,14 @@ static struct node *labeled_expr(struct node *s)
 /* ({ ... }) の値は最後の式文の値 */
 static struct node *stmt_expr(void)
 {
-    struct node *b = compound_stmt(1), *last = 0, *s, *n;
+    struct node *b, *last = 0, *s, *n;
+    struct temp *savet = temps;
+    int savec = condnest;
+    temps = 0;
+    condnest = 0;
+    b = compound_stmt(1);
+    temps = savet;
+    condnest = savec;
     for (s = b->a; s; s = s->next)
         last = s;
     n = mknode(N_STMTEXPR, &ty_void);
@@ -3917,10 +4241,21 @@ static struct node *mkstmt(int op)
     return mknode(op, 0);
 }
 
+/* C++: 型の名前で始まるが，T (...) で始まる式の文か。宣言と読めるもの
+ * (T (*p) など) は宣言とする (C++98 6.8) */
+static int is_ctor_expr(void)
+{
+    long e;
+    if (tok()->kind == T_KW || !type_at(tp, &e))
+        return 0;
+    return toks[e].kind == T_PUNCT && toks[e].punct == '('
+        && !(toks[e + 1].kind == T_PUNCT && toks[e + 1].punct == '*');
+}
+
 static struct node *exprstmt(struct node *e)
 {
     struct node *s = mkstmt(S_EXPR);
-    s->a = e;
+    s->a = full_expr(e);
     return s;
 }
 
@@ -3962,6 +4297,7 @@ static struct name *label_name(struct name *n)
 static struct node *compound_stmt(int newscope)
 {
     struct node *b = mkstmt(S_BLOCK), **tail = &b->a;
+    struct cleanup *saveclean = curclean;
     expect_p('{');
     if (newscope)
         push_scope();
@@ -3984,7 +4320,7 @@ static struct node *compound_stmt(int newscope)
     while (!accept_p('}')) {
         if (tok()->kind == T_EOF)
             perr("ブロックが閉じていない");
-        if (is_declstart(tok()) && !(tok()->kind == T_IDENT && peekn(1)->kind == T_PUNCT
+        if (is_declstart(tok()) && !(cxx && is_ctor_expr()) && !(tok()->kind == T_IDENT && peekn(1)->kind == T_PUNCT
                                      && peekn(1)->punct == ':')) {
             declaration(0, &tail);
             continue;
@@ -3998,6 +4334,10 @@ static struct node *compound_stmt(int newscope)
         while (*tail)
             tail = &(*tail)->next;
     }
+    if (cxx) {
+        *tail = cleanups_to(curclean, saveclean);
+        curclean = saveclean;
+    }
     if (newscope)
         pop_scope();
     while (llabels && llabels->depth == lldepth)
@@ -4010,7 +4350,8 @@ static struct node *cond_of(void)
 {
     struct node *c;
     expect_p('(');
-    c = decay(expr());
+    c = expr();
+    c = cxx ? full_expr(decay(to_scalar(c))) : decay(c);
     expect_p(')');
     if (!isscalar(c->ty))
         perr("条件がスカラーでない");
@@ -4095,14 +4436,16 @@ static struct node *stmt(void)
         struct attrs at;
         s = mkstmt(S_LABEL);
         s->lname = label_name(t->id);
+        if (cxx)
+            note_jump(&labels, s, s->lname);
         advance();
         advance();
         memset(&at, 0, sizeof at);
         /* ラベルの後ろの属性。asm はここでは文 (asm ラベルではない) */
         if (iskw(K_ATTRIBUTE))
             parse_attrs(&at);
-        if (ispunct_('}'))
-            s->a = mkstmt(S_NULL);
+        if (ispunct_('}') || (cxx && is_declstart(tok())))
+            s->a = mkstmt(S_NULL);      /* C++ では宣言にもラベルが付く */
         else
             s->a = stmt();
         return s;
@@ -4133,7 +4476,7 @@ static struct node *stmt(void)
             advance();
             s = mkstmt(S_DO);
             loopdepth++;
-            s->b = stmt();
+            s->b = loop_body();
             loopdepth--;
             if (!accept_kw(K_WHILE))
                 perr("do の後ろに while が要る");
@@ -4142,6 +4485,7 @@ static struct node *stmt(void)
             return s;
         case K_FOR: {
             struct node *init = 0;
+            struct cleanup *saveclean = curclean;
             advance();
             expect_p('(');
             push_scope();
@@ -4157,18 +4501,27 @@ static struct node *stmt(void)
             }
             s->a = init;
             if (!ispunct_(';')) {
-                s->b = decay(expr());
+                s->b = expr();
+                s->b = cxx ? full_expr(decay(to_scalar(s->b))) : decay(s->b);
                 if (!isscalar(s->b->ty))
                     perr("条件がスカラーでない");
             }
             expect_p(';');
             if (!ispunct_(')'))
-                s->c = expr();
+                s->c = full_expr(expr());
             expect_p(')');
             loopdepth++;
-            s->d = stmt();
+            s->d = loop_body();
             loopdepth--;
             pop_scope();
+            if (cxx && curclean != saveclean) {
+                /* 初期化の節で作ったものを，ループの後で壊す */
+                struct node *blk = mkstmt(S_BLOCK);
+                blk->a = s;
+                s->next = cleanups_to(curclean, saveclean);
+                curclean = saveclean;
+                return blk;
+            }
             return s;
         }
         case K_SWITCH: {
@@ -4176,7 +4529,8 @@ static struct node *stmt(void)
             struct node *e;
             advance();
             expect_p('(');
-            e = promote(expr());
+            e = expr();
+            e = full_expr(promote(cxx ? to_scalar(e) : e));
             expect_p(')');
             if (!isint(e->ty))
                 perr("switch の値が整数でない");
@@ -4188,7 +4542,7 @@ static struct node *stmt(void)
             ctx.up = cursw;
             cursw = &ctx;
             loopdepth++;
-            s->b = stmt();
+            s->b = switch_body();
             loopdepth--;
             cursw = ctx.up;
             return s;
@@ -4226,15 +4580,17 @@ static struct node *stmt(void)
             expect_p(';');
             if (!loopdepth)
                 perr("ループと switch の外の break");
-            return mkstmt(S_BREAK);
+            return leave(mkstmt(S_BREAK), breakclean);
         case K_CONTINUE:
             advance();
             expect_p(';');
-            return mkstmt(S_CONTINUE);
+            return leave(mkstmt(S_CONTINUE), loopclean);
         case K_RETURN: {
             struct type *rt = curfn->ty->base;
             advance();
             s = mkstmt(S_RETURN);
+            if (cxx)
+                return cxx_return(s, rt);
             if (!ispunct_(';')) {
                 struct node *e = expr();
                 if (rt->kind == TY_VOID)
@@ -4251,6 +4607,8 @@ static struct node *stmt(void)
                 perr("計算した goto は扱わない");
             s = mkstmt(S_GOTO);
             s->lname = label_name(expect_ident());
+            if (cxx)
+                note_jump(&gotos, s, s->lname);
             expect_p(';');
             return s;
         case K_ASM:
@@ -4292,9 +4650,20 @@ static void merge_attrs(struct attrs *d, struct attrs *s)
     if (s->hidden) d->hidden = 1;
 }
 
-/* ファイルの有効範囲の記号を引くか作る (再宣言はまとめる) */
-#include "cxxdecl.h"
+/* 大域の asm("...") (そのまま出力へ写す) */
+struct toplevel_asm {
+    char *text;
+    struct toplevel_asm *next;
+};
 
+static struct toplevel_asm *tlasm;
+static struct toplevel_asm **tlasmtail = &tlasm;
+
+#include "cxxclass.h"
+#include "cxxdecl.h"
+#include "cxxstmt.h"
+
+/* ファイルの有効範囲の記号を引くか作る (再宣言はまとめる) */
 static struct sym *global_sym(struct name *n, int kind, struct type *ty, int sclass,
                               struct attrs *at)
 {
@@ -4373,6 +4742,13 @@ static void funcdef(struct sym *s, struct type *t)
 {
     struct param *p;
     struct sym **pt;
+    if (cxx) {
+        take_param_names(s, t);
+        if (!s->fty)
+            s->fty = s->ty;
+        cxx_funcbody(s, s->cls ? s->cls->sd->sc : s->sc ? s->sc : curscope);
+        return;
+    }
     if (s->defined && !(s->isinline && s->sclass == SC_EXTERN))
         error_tok(tok(), "関数の再定義", s->name->s);
     if (!t->proto && t->params == 0 && 0)
@@ -4392,14 +4768,6 @@ static void funcdef(struct sym *s, struct type *t)
         pt = &ps->pnext;
     }
     s->body = compound_stmt(0);
-    if (cxx && s->sc == globscope && strcmp(s->name->s, "main") == 0) {
-        /* main は return が無ければ 0 を返す (C++98 3.6.1) */
-        struct node **pt2 = &s->body->a, *ret = mkstmt(S_RETURN);
-        while (*pt2)
-            pt2 = &(*pt2)->next;
-        ret->a = mknum(0, &ty_int);
-        *pt2 = ret;
-    }
     pop_scope();
     curfn = 0;
 }
@@ -4450,6 +4818,17 @@ static void declaration(int global, struct node ***tail)
                 if (cxx && (isclassy(t) || t->kind == TY_ENUM) && !t->sd->tag && !t->qual)
                     t->sd->tag = n;
             }
+        } else if (cxx && t->kind == TY_FUNC && declscope_is_class()) {
+            /* クラスの外でのメンバ関数の定義 */
+            struct sym *s = find_method(declscope, n, t);
+            if (!s)
+                error_tok(tok(), "クラスに無いメンバ関数の定義", n->s);
+            merge_attrs(&s->at, &at);
+            s->isinline |= d.isinline;
+            if (!global || !ispunct_('{'))
+                perr("メンバ関数の外の宣言には本体が要る");
+            funcdef(s, t);
+            return;
         } else if (t->kind == TY_FUNC) {
             int sc = d.sclass == SC_STATIC ? SC_STATIC : d.sclass == SC_EXTERN ? SC_EXTERN : SC_NONE;
             struct sym *s = global_sym(n, SY_FUNC, t, sc, &at);
@@ -4471,11 +4850,16 @@ static void declaration(int global, struct node ***tail)
             /* C++: extern "C" T x; の形は宣言だけ。const の大域は内部の結合 */
             if (cxx && global && sc == SC_NONE && externone && !ispunct_('='))
                 sc = SC_EXTERN;
-            if (cxx && global && sc == SC_NONE && isconstobj(t) && !lookup_in(curscope, n, 0))
+            if (cxx && global && sc == SC_NONE && isconstobj(t) && !declscope
+                && !lookup_in(curscope, n, 0))
                 sc = SC_STATIC;
             s = global_sym(n, SY_VAR, t, sc, &at);
+            declscope = 0;
             bind_alias(s);
-            if (accept_p('=')) {
+            if (cxx) {
+                if (sc != SC_EXTERN && global)
+                    cxx_global_init(s);
+            } else if (accept_p('=')) {
                 struct type *it = s->ty;
                 if (s->hasinit)
                     error_tok(tok(), "変数の再定義", n->s);
@@ -4499,7 +4883,13 @@ static void declaration(int global, struct node ***tail)
             s->label = xstrdup(lab);
             *gtail = s;
             gtail = &s->gnext;
-            if (accept_p('=')) {
+            if (cxx) {
+                struct node *in = cxx_static_init(s);
+                if (in) {
+                    **tail = in;
+                    *tail = &in->next;
+                }
+            } else if (accept_p('=')) {
                 struct type *it = t;
                 s->init = parse_initializer(&it, 1);
                 s->ty = it;
@@ -4518,11 +4908,15 @@ static void declaration(int global, struct node ***tail)
                 s->at.asmlabel = 0;
             }
             add_local(s);
-            if (accept_p('=')) {
+            if (cxx && cxx_local_init(s, tail)) {
+                /* クラスと，( ) で囲んだ初期化子 */
+            } else if (accept_p('=')) {
                 struct type *it = t;
                 struct node *in = mkstmt(S_INIT);
                 in->init = parse_initializer(&it, 0);
                 s->ty = it;
+                if (cxx)
+                    wrap_temps(in, t->kind == TY_REF);
                 s->constinit = in->init;
                 in->sym = s;
                 if (isscalar(it) && in->init && !in->init->next && in->init->off == 0
@@ -4539,15 +4933,6 @@ static void declaration(int global, struct node ***tail)
     }
     expect_p(';');
 }
-
-/* 大域の asm("...") (そのまま出力へ写す) */
-struct toplevel_asm {
-    char *text;
-    struct toplevel_asm *next;
-};
-
-static struct toplevel_asm *tlasm;
-static struct toplevel_asm **tlasmtail = &tlasm;
 
 static void translation_unit(void)
 {
@@ -5064,6 +5449,10 @@ static int gen_addr(struct node *n)
         struct val v = gen(n->a);
         return v.lo;
     }
+    case N_RETOBJ:
+        r = alloc_reg();
+        memop("lw", R(r), retptr_off, "s0");
+        return r;
     case N_MEMBER: {
         r = gen_addr(n->a);
         if (n->val)
@@ -5486,6 +5875,12 @@ struct argcls {
 static struct argcls classify(struct type *t)
 {
     struct argcls c;
+    if (cxx && nontrivial(t)) {
+        c.words = 1;
+        c.byref = 1;
+        c.align8 = 0;
+        return c;
+    }
     if (isflt(t))
         (void)fmtof(t);
     c.words = 1;
@@ -5545,7 +5940,7 @@ static struct val gen_call(struct node *n)
     struct sym *direct = 0;
     struct val fv = noval(), res = noval();
     int nargs = 0, i, hidden, regi, spilled = 0;
-    i64 nwords = 0, bufoff, stk = 0, retslot = 0;
+    i64 nwords = 0, bufoff, stk = 0, retslot = 0, dslot = 0;
     struct type **atys;
     i64 *woff;
     int *aw;
@@ -5644,6 +6039,14 @@ static struct val gen_call(struct node *n)
             w += c.words;
         }
     }
+    if (hidden && n->d) {
+        /* C++: 戻り値の置き場が決まっている。番地は引数の前に求めてもよいが，
+         * 引数の評価がレジスタを使うので枠に置いておく */
+        struct val dv = gen(n->d);
+        dslot = alloc_slot(4, 4);
+        memop("sw", R(dv.lo), dslot, "s0");
+        free_val(dv);
+    }
     /* 語をレジスタ a0〜a7 とスタックに割り付ける (psABI の整数の規約) */
     regi = hidden ? 1 : 0;
     {
@@ -5717,8 +6120,12 @@ static struct val gen_call(struct node *n)
         free(wstk);
     }
     if (hidden) {
-        retslot = alloc_slot(tsize(rt), talign(rt) > 4 ? talign(rt) : 4);
-        addi_big("a0", "s0", retslot);
+        if (n->d)
+            memop("lw", "a0", dslot, "s0");
+        else {
+            retslot = alloc_slot(tsize(rt), talign(rt) > 4 ? talign(rt) : 4);
+            addi_big("a0", "s0", retslot);
+        }
     }
     if (direct)
         emit("call %s", symlabel(direct));
@@ -5734,7 +6141,9 @@ static struct val gen_call(struct node *n)
         return noval();
     if (rt->kind == TY_STRUCT || rt->kind == TY_UNION) {
         res.lo = alloc_reg();
-        if (hidden) {
+        if (hidden && n->d) {
+            memop("lw", R(res.lo), dslot, "s0");
+        } else if (hidden) {
             addi_big(R(res.lo), "s0", retslot);
         } else {
             i64 sl = alloc_slot(8, 8);
@@ -6310,6 +6719,35 @@ static struct val gen(struct node *n)
         return gen_vaarg(n);
     case N_STMTEXPR:
         return gen_stmtexpr(n);
+    case N_OBJ:
+        a = gen(n->a);
+        free_val(a);
+        if (n->b) {
+            a = gen(n->b);
+            free_val(a);
+        }
+        v.lo = alloc_reg();
+        addi_big(R(v.lo), "s0", n->sym->off);
+        return v;
+    case N_CLEANUP: {
+        struct node *st;
+        for (st = n->c; st; st = st->next)
+            gen_stmt(st);
+        v = gen(n->a);
+        for (st = n->b; st; st = st->next)
+            gen_stmt(st);
+        return v;
+    }
+    case N_ADJPTR: {
+        int l = newlabel();
+        v = gen(n->a);
+        emit("beqz %s, .L%d", R(v.lo), l);
+        addi_big(R(v.lo), R(v.lo), n->val);
+        emit_label(l);
+        return v;
+    }
+    case N_RETOBJ:
+        return load(gen_addr(n), n->ty);
     case N_BUILTIN:
         return gen_builtin(n);
     }
@@ -7240,22 +7678,39 @@ static void gen_stmt(struct node *n)
         if (reachable && n->a) {
             struct type *rt = curfn->ty->base;
             struct val v = gen(n->a);
-            if (rt->kind == TY_STRUCT || rt->kind == TY_UNION) {
+            struct node *st;
+            if (n->a->ty->kind == TY_VOID) {
+                /* 値が無いか，もう置き場に作ってある (C++) */
+                for (st = n->b; st; st = st->next)
+                    gen_stmt(st);
+            } else if (rt->kind == TY_STRUCT || rt->kind == TY_UNION) {
                 struct argcls c = classify(rt);
                 if (c.byref) {
                     memop("lw", "t4", retptr_off, "s0");
                     copy_mem("t4", R(v.lo), tsize(rt), talign(rt));
+                    for (st = n->b; st; st = st->next)
+                        gen_stmt(st);
                 } else {
+                    for (st = n->b; st; st = st->next)
+                        gen_stmt(st);
                     load_word("a0", R(v.lo), 0, tsize(rt), talign(rt));
                     if (c.words == 2)
                         load_word("a1", R(v.lo), 4, tsize(rt), talign(rt));
                 }
-            } else if (rt->kind != TY_VOID) {
+            } else {
+                for (st = n->b; st; st = st->next)
+                    gen_stmt(st);
+            }
+            if (!isclassy(rt) && rt->kind != TY_VOID && n->a->ty->kind != TY_VOID) {
                 emit("mv a0, %s", R(v.lo));
                 if (v.hi >= 0)
                     emit("mv a1, %s", R(v.hi));
             }
             free_val(v);
+        } else if (reachable) {
+            struct node *st;
+            for (st = n->b; st; st = st->next)
+                gen_stmt(st);
         }
         jump(retlabel);
         return;
@@ -7264,6 +7719,11 @@ static void gen_stmt(struct node *n)
             gen_asm(n);
         return;
     case S_GOTO:
+        if (reachable) {
+            struct node *st;
+            for (st = n->b; st; st = st->next)
+                gen_stmt(st);
+        }
         jump(goto_label(n->lname));
         return;
     case S_LABEL:
@@ -7399,6 +7859,18 @@ static void gen_function(struct sym *f)
             bprintf(&f->code, "\t.hidden %s\n", symlabel(f));
     }
     bprintf(&f->code, "\t.type %s, @function\n", symlabel(f));
+    if (cxx && (f->isctor || (f->isdtor && !f->isdeleting))) {
+        /* 基底として作る・壊す入口 (C2 / D2)。仮想基底が無いので同じものである */
+        const char *l1 = symlabel(f), *m = strstr(l1, f->isctor ? "C1E" : "D1E");
+        struct buf l2;
+        memset(&l2, 0, sizeof l2);
+        bput(&l2, l1, (long)(m - l1) + 1);
+        bputs(&l2, "2");
+        bputs(&l2, m + 2);
+        bprintf(&f->code, "\t.%s %s\n", f->at.weak ? "weak" : "globl", l2.p);
+        bprintf(&f->code, "\t.type %s, @function\n", l2.p);
+        bprintf(&f->code, "%s:\n", l2.p);
+    }
     bprintf(&f->code, "%s:\n", symlabel(f));
     bprintf(&f->code, "\taddi sp, sp, -%L\n", first);
     bprintf(&f->code, "\tsw ra, %L(sp)\n", first - 4 - V);
@@ -7792,7 +8264,7 @@ static void emit_unit(void)
             mark_ref(s);
     }
     do {
-        progress = 0;
+        progress = cxx ? finish_vtables() : 0;
         for (s = globals; s; s = s->gnext) {
             if (!s->referenced || s->emitted)
                 continue;
@@ -7913,6 +8385,8 @@ int main(int argc, char **argv)
     curfile = toks[0].file;
     curline = toks[0].line;
     translation_unit();
+    if (cxx)
+        finish_globals();
     emit_unit();
     {
         FILE *f = stdout;
