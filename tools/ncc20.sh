@@ -6,6 +6,13 @@
 #   ncc20.sh expect [<test.c>...]    ホストの gcc で試験を組んで走らせ，期待 (.expect) を作る
 #   ncc20.sh check [<test.c>...]     ホスト版で組み，QEMU で走らせて .expect と比べる
 #                                    (既定は tests/stage020/c/*.c と tests/stage018/c/*.c)
+#   ncc20.sh lib <出力>              ホスト版の道具で libc30 と libsf1 を .o に組む
+#   ncc20.sh app <libの出力> <出力> <file.c>...
+#                                    C を stone の OS の実行形式に組む (ホスト版の道具)
+#   ncc20.sh os <libの出力> [<test.c>...]
+#                                    libc30 の試験を stone の OS で走らせ，ホストの libc
+#                                    の出力・作ったファイルと比べる (既定は
+#                                    tests/stage020/libc/*.c)。カーネルは OS18_KERNEL
 #   ncc20.sh same <file.i>...        ncc1 と ncc2 の .s がバイト単位で同じかを見る
 #
 # 試験の C の書き方は tools/ncc18.sh と同じ (前処理器の指令を使わない)。
@@ -102,6 +109,72 @@ check1() {
     fi
 }
 
+# libc30 の部品。src/morecore は OS の無い実行側のもので，ここでは使わない
+libc_srcs() {
+    ls stage020/libsf1.c stage020/libc30/src/*.c stage020/libc30/posix/*.c \
+        stage020/libc30/src/*.s stage020/libc30/posix/*.s | grep -v 'src/morecore'
+}
+
+# <file.c> を <file.o> に。前処理はホストの cpp に，見出しは libc30 だけを見せる
+cc1() {
+    "$HOSTCC" -E -undef -nostdinc -Istage020 -Istage020/libc30/include -o "${2%.o}.i" "$1" \
+        && "$h/ncc2" -o "${2%.o}.s" "${2%.o}.i" && "$h/nas1" -o "$2" "${2%.o}.s"
+}
+
+lib() {
+    mkdir -p "$1"
+    rm -f "$1"/*.o
+    for f in $(libc_srcs); do
+        o="$1/$(echo "${f#stage020/}" | tr / _)"
+        case "$f" in
+        *.s) "$h/nas1" -o "${o%.s}_s.o" "$f" ;;
+        *) cc1 "$f" "${o%.c}.o" ;;
+        esac || die "組めない: $f"
+    done
+    echo "built $(ls "$1"/*.o | wc -l) objects in $1" >&2
+}
+
+app() {
+    l=$1; out=$2
+    shift 2
+    objs=
+    for f in "$@"; do
+        o="$out.$(basename "$f" .c).o"
+        cc1 "$f" "$o" || die "組めない: $f"
+        objs="$objs $o"
+    done
+    # shellcheck disable=SC2086
+    "$h/nld1" -T stage020/app30.lds -o "$out" "$l"/*.o $objs || die "結合できない: $out"
+}
+
+os() {
+    l=$1
+    shift
+    [ $# -gt 0 ] || set -- tests/stage020/libc/*.c
+    rc=0
+    for t in "$@"; do
+        b=$(basename "$t" .c)
+        d="$work/os/$b"
+        rm -rf "$d"
+        mkdir -p "$d/host" "$d/root"
+        "$HOSTCC" -w -funsigned-char -o "$d/t.host" "$t" -lm || die "ホストで組めない: $t"
+        (cd "$d/host" && ../t.host arg > ../host.out) || true
+        app "$l" "$d/t" "$t"
+        cp "$d/t" "$d/root/t"
+        echo 't arg' > "$d/root/boot"
+        OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+        rm -rf "$d/out/t" "$d/out/boot" "$d/out/dev"
+        if diff -u "$d/host.out" "$d/out.console" > "$d/diff" \
+            && diff -r "$d/host" "$d/out" >> "$d/diff"; then
+            echo "ok    os $b"
+        else
+            echo "FAIL  os $b ($d/diff)"
+            rc=1
+        fi
+    done
+    return $rc
+}
+
 # Linux の単位などで，C の出力を ncc1 から変えていないことを見る
 same() {
     rc=0
@@ -134,9 +207,12 @@ check)
     runtime
     tests "$@" | xargs -P "$jobs" -n 1 sh tools/ncc20.sh check1
     ;;
+lib) lib "$1" ;;
+app) app "$@" ;;
+os) os "$@" ;;
 same) same "$@" ;;
 *)
-    echo "usage: ncc20.sh {host | sf [<n>] | expect [<test.c>...] | check [<test.c>...] | same <file.i>...}" >&2
+    echo "usage: ncc20.sh {host | sf [<n>] | expect [<test.c>...] | check [<test.c>...] | lib <dir> | app <lib> <out> <c>... | os <lib> [<test.c>...] | same <file.i>...}" >&2
     exit 2
     ;;
 esac

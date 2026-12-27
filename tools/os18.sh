@@ -12,7 +12,11 @@
 # 先にある (tools/gcc17.sh の run_cc1 と同じ)。イメージは既定で 64 MiB 取る。
 # OS18_IMGSIZE (バイト) で変えられる。窓は 512 MiB (kernel32 の SFSSZ) まで。
 # 項目の数の上限は既定で 1024。多い根は OS18_MAXENT で広げる。
-# カーネルは OS18_KERNEL (tmp/build の下の名前。既定 kernel29.bin) で替えられる
+# カーネルは OS18_KERNEL (tmp/build の下の名前。既定 kernel29.bin) で替えられる。
+# / を含む値は経路として読む。
+#
+# <根> に go.sh が無く boot があれば，シェルを使わずに boot の 1 行 (プログラムと
+# 引数) をそのまま走らせる
 set -eu
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
@@ -26,13 +30,21 @@ die() { echo "os18.sh: $*" >&2; exit 1; }
 run() {
     root=$1
     out=$2
-    [ -f "$root/go.sh" ] || die "go.sh が無い: $root"
     kernel=${OS18_KERNEL:-kernel29.bin}
-    for f in "$kernel" sh2.bin; do
-        [ -s "tmp/build/$f" ] || die "OS の生成物が無い: tmp/build/$f (sh tools/build.sh stage017)"
+    case "$kernel" in
+    */*) ;;
+    *) kernel=tmp/build/$kernel ;;
+    esac
+    need=$kernel
+    [ -f "$root/go.sh" ] && need="$need tmp/build/sh2.bin"
+    for f in $need; do
+        [ -s "$f" ] || die "OS の生成物が無い: $f (sh tools/build.sh stage017)"
     done
-    cp tmp/build/sh2.bin "$root/sh2"
-    printf 'sh2 go.sh\n' > "$root/boot"
+    if [ -f "$root/go.sh" ]; then
+        cp tmp/build/sh2.bin "$root/sh2"
+        printf 'sh2 go.sh\n' > "$root/boot"
+    fi
+    [ -f "$root/boot" ] || die "go.sh も boot も無い: $root"
     w="$out.work"
     rm -rf "$w" "$out"
     mkdir -p "$w"
@@ -48,7 +60,7 @@ run() {
     *) rel=$w ;;
     esac
     STONE_QEMU_RAMFILE="$rel/run.ram" STONE_QEMU_RAM=2G \
-        sh tools/env.sh qemu "tmp/build/$kernel" < /dev/null > "$out.console" 2>&1 || true
+        sh tools/env.sh qemu "$kernel" < /dev/null > "$out.console" 2>&1 || true
     dd if="$w/run.ram" of="$w/out.img" bs=64K iflag=skip_bytes,count_bytes \
         skip="$run_win" count="$imgsize" 2> /dev/null
     sh tools/sfs4.sh unpack "$w/out.img" "$out" > /dev/null \

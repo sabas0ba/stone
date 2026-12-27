@@ -63,11 +63,23 @@ static void pathcase(char *tag, char *p) {
   printf("%s %d %d\n", tag, rc, rc < 0 ? errno : 0);
 }
 
+/* a から b までに，親自身の使った時間が子の使った時間より小さいか */
+static int own_small(struct tms *a, struct tms *b) {
+  long own;
+  long child;
+  own = (long)(b->tms_utime + b->tms_stime) - (long)(a->tms_utime + a->tms_stime);
+  child = (long)(b->tms_cutime + b->tms_cstime)
+          - (long)(a->tms_cutime + a->tms_cstime);
+  return own < child;
+}
+
 int main(int argc, char **argv) {
   struct tms a;
   struct tms b;
   char *cargv[3];
   int rc;
+  int i;
+  int small;
   char d1[128];
   char d2[256];
   char p[300];
@@ -90,11 +102,18 @@ int main(int argc, char **argv) {
   printf("spawn %d\n", rc);
   times(&b);
   yn("cut", (long)(b.tms_cutime + b.tms_cstime) >= 3);
-  /* 子の時間は親の utime / stime には入らない。spawn の間に親自身が
-   * 使った時間は，子が使った時間 (3 tick 以上) より小さいはずである */
-  yn("own-small", (long)(b.tms_utime + b.tms_stime)
-                  - (long)(a.tms_utime + a.tms_stime)
-                  < (long)(b.tms_cutime + b.tms_cstime));
+  /* 子の時間は親の utime / stime には入らない。入っていれば，spawn の間の
+   * 親の増分は必ず子の増分以上になる。ゲストの時計は実時間で進むので，
+   * ホストが QEMU を止めた時間が親に数えられ，正しくても 1 度は超える
+   * ことがある。そこで，親の増分の方が小さい回が出るまで試す */
+  small = own_small(&a, &b);
+  for (i = 0; i < 20 && !small; i++) {
+    times(&a);
+    if (spawn("tmx", cargv, 0, 0) != 0) break;
+    times(&b);
+    small = own_small(&a, &b);
+  }
+  yn("own-small", small);
 
   /* 2. 経路の上限。100 + 1 + 100 + 1 + 葉 で 254 / 255 / 256 バイト */
   printf("path-max %d %ld\n", PATH_MAX, pathconf("/", _PC_PATH_MAX));

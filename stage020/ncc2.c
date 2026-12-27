@@ -6,6 +6,9 @@
  *   - 浮動小数点 (float・double)。値はビット列として整数と同じレジスタに
  *     載せ，演算は libsf1 の関数の呼出しにする。定数はここで畳み込む
  *
+ *   - __builtin_alloca。sp を下げて領域を取る。関数の出口は sp を s0 から
+ *     戻すので，後始末は要らない
+ *
  * long double は扱わない (出会えば止まる)。
  *
  *   ncc2 [-o <出力.s>] [-mcmodel=medlow|medany] [<入力.i>]
@@ -3259,6 +3262,18 @@ static struct node *builtin_call(struct name *nm)
         n->val2 = lv;
         return n;
     }
+    if (strcmp(s, "alloca") == 0) {
+        if (!curfn)
+            perr("関数の外の __builtin_alloca");
+        advance();
+        expect_p('(');
+        e = conv(assign_expr(), &ty_uint);
+        expect_p(')');
+        n = mknode(N_BUILTIN, ptrto(&ty_void));
+        n->val = 30;
+        n->a = e;
+        return n;
+    }
     if (strcmp(s, "extract_return_addr") == 0 || strcmp(s, "frob_return_addr") == 0) {
         advance();
         expect_p('(');
@@ -4438,6 +4453,7 @@ static struct val noval(void)
 static i64 fhead;               /* s0 の下の固定部 (ra・s0・s1〜s11・可変長の退避) */
 static i64 fdepth;              /* 局所と一時の領域の深さ */
 static i64 maxout;              /* 呼出しのスタック引数の最大 */
+#define OUTMARK "@OUT@"         /* 本体の中の，16 の倍数にした maxout の印 */
 static int retlabel;
 static i64 retptr_off;          /* 構造体を返す関数: 隠れた引数の置き場 */
 static i64 vastart_off;         /* va_start が指す s0 からの位置 */
@@ -5713,6 +5729,16 @@ static struct val gen_builtin(struct node *n)
             emit("mv %s, s0", R(v.lo));
         else
             emit("li %s, 0", R(v.lo));
+        return v;
+    case 30:    /* alloca */
+        /* sp の直上は呼出しのスタック引数の領域なので，その上を返す。領域の
+         * 大きさは関数を作り終えるまで決まらないので，OUTMARK を書いておき
+         * gen_function が数に直す */
+        v = gen(n->a);
+        emit("addi %s, %s, 15", R(v.lo), R(v.lo));
+        emit("andi %s, %s, -16", R(v.lo), R(v.lo));
+        emit("sub sp, sp, %s", R(v.lo));
+        emit("addi %s, sp, %s", R(v.lo), OUTMARK);
         return v;
     case 20: {  /* bswap */
         int sz = (int)tsize(n->ty), k;
@@ -7118,6 +7144,8 @@ static void gen_function(struct sym *f)
     /* ここまでの本体を取っておき，プロローグを前に付けて出す */
     body = fb;
     memset(&fb, 0, sizeof fb);
+    if (strstr(body.p ? body.p : "", OUTMARK))
+        maxout = (maxout + 15) / 16 * 16;
     frame = (fhead + fdepth + maxout + 15) / 16 * 16;
     first = V + 8;
     /* 節の指示は emit_unit が付ける (static inline の節は呼ぶ側で決まる) */
@@ -7142,7 +7170,17 @@ static void gen_function(struct sym *f)
     for (i = 0; i < NPOOL; i++)
         if (poolever[i])
             bprintf(&f->code, "\tsw %s, %s(s0)\n", poolname[i], i64str(-(V + 12 + 4 * i), num));
-    bput(&f->code, body.p ? body.p : "", body.n);
+    {
+        const char *p = body.p ? body.p : "", *q;
+        while ((q = strstr(p, OUTMARK)) != 0) {
+            if (maxout > 2047)
+                fatal_at(f->file, f->line, "alloca を使う関数のスタック引数が多すぎる", f->name->s);
+            bput(&f->code, p, (long)(q - p));
+            bputs(&f->code, i64str(maxout, num));
+            p = q + strlen(OUTMARK);
+        }
+        bputs(&f->code, p);
+    }
     for (i = 0; i < NPOOL; i++)
         if (poolever[i])
             bprintf(&f->code, "\tlw %s, %s(s0)\n", poolname[i], i64str(-(V + 12 + 4 * i), num));
