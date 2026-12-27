@@ -25,17 +25,17 @@ prog20_run() {
 
 build_stage020() {
     step ncc2 ncc2 \
-        -- stage020/ncc2.c stage020/sf1.h stage020/sfdec1.h \
+        -- stage020/ncc2.c stage020/sf1.h stage020/sfdec1.h stage020/cxx*.h \
            stage019/libc29/include/*.h stage019/libc29/include/sys/*.h \
            tmp/build/pp16.bin tmp/build/cc15at.bin tmp/build/ld18.bin \
            tmp/build/l29_*.o tmp/build/rt64.o tmp/build/rtfp.o \
            tools/ld18.sh \
-        -- prog20_run ncc2 stage020/sf1.h stage020/sfdec1.h || return 1
+        -- prog20_run ncc2 stage020/sf1.h stage020/sfdec1.h stage020/cxx*.h || return 1
 }
 
 do_stage020() {
     run_stage stage020 ncc2 \
-        -- stage020/ncc2.c stage020/sf1.h stage020/sfdec1.h \
+        -- stage020/ncc2.c stage020/sf1.h stage020/sfdec1.h stage020/cxx*.h \
            tmp/build/stage019.stamp tools/build/stage020.sh tools/bundle.sh \
            tools/ld18.sh
 }

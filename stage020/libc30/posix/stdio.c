@@ -147,7 +147,8 @@ int fclose(FILE *f) {
   int r;
   if (f == NULL || f->fd < 0) return EOF;
   r = settle(f);
-  if (close(f->fd) < 0) r = EOF;
+  /* 標準の 3 本はカーネルが閉じさせない。出し終えていれば成功とする */
+  if (f->fd >= 3 && close(f->fd) < 0) r = EOF;
   if (f->buf != 0) free(f->buf);
   clearfile(f, -1, 0);
   return r;
