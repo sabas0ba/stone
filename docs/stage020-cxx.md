@@ -22,11 +22,11 @@ GCC 7.5.0 を訳す C++ の処理系の設計を記録する。受ける C++ の
 | 部品 | 内容 |
 |---|---|
 | `ncc2` | C と C++ の処理系 (3〜4 章) |
-| `nas2` | `nas1` に，`.section` の COMDAT group の指定と `SHT_GROUP` の出力を足す |
+| `nas2` | `nas1` に，`.section` の COMDAT group の指定と `SHT_GROUP` の出力を足す。届かない条件分岐 (±4 KiB) は，GAS と同じく逆の条件の分岐と `j` の組に直す。GCC はこれをアセンブラに任せている |
 | `nld2` | `nld1` に，同じ名前の group を 1 つだけ残す処理を足す |
 | `nxx` | `g++` の命令行を受けるドライバ。`ncc` と同じ作りにする。GCC の `Makefile` を stone の上で回す段で作り，それまでは台本 (`tools/gen20.sh`) が段を順に呼ぶ |
 | `predef-ncc2.h` | ncc2 が前もって定義するマクロ。`ncc1` と同じく GCC 4.6.4 と名乗る。`__OPTIMIZE__` は定義しない |
-| `libc30` | libc29 を psABI で組める形にしたもの。可変長引数・`alloca`・`offsetof` は処理系の組込みを使い，起動と syscall の入口は `.s` で書く。C++ から使えるように原型に `const` を付け，見出しを `extern "C"` で包む。FILE は 4 KiB の緩衝を持ち，`exit` と `spawn` の前に出す。割付けは `app30.lds` |
+| `libc30` | libc29 を psABI で組める形にしたもの。可変長引数・`alloca`・`offsetof` は処理系の組込みを使い，起動と syscall の入口は `.s` で書く。C++ から使えるように原型に `const` を付け，見出しを `extern "C"` で包む。FILE は 4 KiB の緩衝を持ち，`exit` と `spawn` の前に出す。割付けは `app30.lds`。GCC が呼ぶ 64 bit のシフト・乗算・比較と，桁を数える関数 (libgcc の一部) を `gccrt.c` に置く |
 | `libsf1` | 浮動小数点の実行時 (`__adddf3`・`__muldf3`・`__fixdfsi` など。`float` と `double`)。ncc2 はその呼出しを出す。算法は `sf1.h` に 1 つだけ置き，ncc2 の定数の畳込みと共用する |
 | `cxxrt1` | C++ の実行時と header (stage017-gcc7.md 4 章)。実行時は符号化した名前を直に綴った C で書く。`std::sort` は安定な並べ替えにし，比べて等しい要素の順が処理系に依らないようにする |
 
@@ -142,6 +142,7 @@ G6 の後は，生成物を使って cc1 を組む。cc1 の C++ の単位は 43
 | H2 | C の単位と GMP・MPFR・MPC を訳し，cc1 を結合する | 結合できる |
 | H3 | cc1 を stone の OS で走らせる | 試験の C を訳した `.s` が，host の g++ で組んだ同じ cc1 の出力とバイト単位で一致する |
 | H4 | cc1 の単位を stone の OS の上の `ncc2`・`nas2` で訳し，`nar1`・`nld2` で結合する | `.o` 1,327 個と cc1 が，host 版の道具で作ったものとバイト単位で一致する |
+| H5 | cc1 の出力を `nas2`・`nld2` で組み，stone の OS で走らせる | `-O0`・`-O2`・`-O3`・`-Os` で訳した C の試験が期待と同じ出力を出し，GCC で訳した `ncc2` が元の `ncc2` と同じ `.s` を出す |
 
 cc1 の構成と比べ方は次のとおり決める。
 

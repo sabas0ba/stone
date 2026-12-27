@@ -15,6 +15,8 @@
 #                        cc1 と比べる
 #   gen20.sh cc1 "<選択肢>" [<file.c>...]
 #                        cc1 を stone の OS で走らせ，.s と診断を host の cc1 と比べる
+#   gen20.sh gcc-run "<選択肢>"
+#                        GCC の出力を nas2 と nld2 で組み，stone の OS で走らせる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -434,6 +436,71 @@ cc1_same() {
     return $rc
 }
 
+# host の cc1 で $1 を訳し，nas2 で $2 (.o) にする。残りは cc1 の選択肢。cc1 が
+# stone の OS の上でも同じ .s を出すことは，C の試験について gen20.sh cc1 で見る。繰返しを memset などの呼出しに直させない (libc 自身を訳すため)
+gcc_obj() {
+    "$HOSTCC" -E -std=gnu89 -undef -nostdinc -include stage020/predef-ncc2.h -Istage020 \
+        -isystem "$libc" -o "${2%.o}.i" "$1" || return 1
+    in=$1 o=$2
+    shift 2
+    "$ref/obj/gcc/cc1" -quiet -march=rv32ima -w -fno-tree-loop-distribute-patterns "$@" \
+        -fpreprocessed "${o%.o}.i" -o "${o%.o}.s" || die "GCC で訳せない: $in"
+    "$h/nas2" -o "$o" "${o%.o}.s" || die "nas2 で組めない: $in"
+}
+
+# GCC の出力を組み立てて stone の OS で走らせる。$1 は cc1 の選択肢。libc30・C の
+# 試験・ncc2 を訳し，試験は .expect と，ncc2 はその出す .s を元の ncc2 と比べる
+gcc_run() {
+    opt=$1
+    d="$work/gccrun/$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
+    rm -rf "$d"
+    mkdir -p "$d/lib" "$d/root"
+    for f in stage020/libsf1.c stage020/cxxrt1/rt.c stage020/libc30/src/*.c stage020/libc30/posix/*.c; do
+        case "$f" in */src/morecore.c) continue ;; esac     # posix/morecore.c を使う
+        # shellcheck disable=SC2086
+        gcc_obj "$f" "$d/lib/$(echo "${f#stage020/}" | tr / _ | sed 's/\.c$/.o/')" $opt -ffreestanding
+    done
+    for f in stage020/libc30/src/*.s stage020/libc30/posix/*.s; do
+        "$h/nas2" -o "$d/lib/$(basename "$f" .s)_s.o" "$f"
+    done
+    "$h/nar1" rcs "$d/libc.a" "$d"/lib/*.o
+    "$h/nas2" -o "$d/abi_s.o" tests/stage018/c/abi.s
+    for f in tests/stage018/c/*.c tests/stage020/c/*.c stage020/ncc2.c; do
+        b=$(basename "$f" .c)
+        [ "$opt" = -O0 ] && [ "$b" = dce ] && continue
+        # shellcheck disable=SC2086
+        gcc_obj "$f" "$d/$b.o" $opt
+        x=
+        [ "$b" = abi ] && x="$d/abi_s.o"
+        # shellcheck disable=SC2086
+        "$h/nld2" -T stage020/app30.lds -o "$d/root/$b" "$d/lib/crt0_s.o" "$d/$b.o" $x "$d/libc.a" \
+            || die "結合できない: $b"
+        [ "$b" = ncc2 ] || printf '%s > %s.out\necho "rc $?" >> %s.out\n' "$b" "$b" "$b"
+    done > "$d/root/go.sh"
+    # C と C++ の単位を 1 つずつ
+    cp "$d/ncc2.i" "$d/root/c.i"
+    cp "$work/obj/gcc_recog.i" "$d/root/cc.i"
+    printf 'ncc2 -o c.s c.i\nncc2 -x c++ -o cc.s cc.i\n' >> "$d/root/go.sh"
+    "$h/ncc2" -o "$d/c.s" "$d/root/c.i"
+    "$h/ncc2" -x c++ -o "$d/cc.s" "$d/root/cc.i"
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    for f in tests/stage018/c/*.expect tests/stage020/c/*.expect; do
+        b=$(basename "$f" .expect)
+        # dce は最適化で消える参照を試すので -O0 では組めない
+        [ "$opt" = -O0 ] && [ "$b" = dce ] && continue
+        # 64 bit の値を 65 桁ずらす行は，C の決めない動作なので比べない
+        grep -v '^shift 65 ' "$f" > "$d/want"
+        grep -v '^shift 65 ' "$d/out/$b.out" > "$d/got"
+        if cmp -s "$d/want" "$d/got"; then n=$((n + 1)); else echo "FAIL  gcc $opt $b"; rc=1; fi
+    done
+    for f in c cc; do
+        cmp -s "$d/$f.s" "$d/out/$f.s" || { echo "FAIL  gcc $opt ncc2 ($f)"; rc=1; }
+    done
+    echo "gcc $opt: 試験 $n 個，ncc2 は $(wc -c < "$d/root/ncc2") バイト"
+    return $rc
+}
+
 # 生成器 $1 (build/genX) を結合する。先に objs c と objs cxx が要る
 link() {
     mkdir -p "$work/bin"
@@ -630,6 +697,7 @@ self) self ;;
 self-batch) self_batch "$1" ;;
 self-link) self_link ;;
 cc1) cc1_same "$@" ;;
+gcc-run) gcc_run "$1" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
     # shellcheck disable=SC2086
@@ -649,5 +717,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1c> | objs <c|cxx|cc1|cc1c> | link <build/genX> | link-cc1 | self | self-link | cc1 <opt> [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1c> | objs <c|cxx|cc1|cc1c> | link <build/genX> | link-cc1 | self | self-link | cc1 <opt> [<file.c>...] | gcc-run <opt> | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac
