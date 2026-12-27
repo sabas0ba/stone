@@ -1972,6 +1972,17 @@ static struct type *enum_decl(void)
     int n = 0;
     memset(&at, 0, sizeof at);
     parse_attrs(&at);
+    if (cxx && (ispunct_(P_SCOPE) || (tok()->kind == T_IDENT && peekn(1)->kind == T_PUNCT
+                                      && (peekn(1)->punct == P_SCOPE
+                                          || peekn(1)->punct == '<')))) {
+        /* enum A::B: 既にある列挙を指す */
+        long end;
+        s = type_at(tp, &end);
+        if (!s)
+            perr("修飾された列挙が無い");
+        goto_tok(end);
+        return s->ty;
+    }
     if (tok()->kind == T_IDENT) {
         tag = tok()->id;
         advance();
@@ -3483,6 +3494,10 @@ static struct node *cond_expr(void)
     b = cxx ? assign_expr() : decay(cond_expr());
     condnest--;
     if (cxx) {
+        if (a->op == N_OVL)
+            a = b->op == N_OVL ? mkfuncname1(a) : pick_overload(a, b->ty);
+        if (b->op == N_OVL)
+            b = pick_overload(b, a->ty);
         if (is_lvalue(a) && is_lvalue(b) && !elvis && a->ty->kind != TY_ARRAY
             && sametype(a->ty, b->ty, 0)) {
             /* 両方が同じ型の左辺値なら，結果も左辺値 */
@@ -4881,7 +4896,7 @@ static void declaration(int global, struct node ***tail)
             perr("宣言の名前が要る");
         if (at.mode && t->kind != TY_FUNC && !d.at.mode)
             t = apply_mode(t, at.mode);
-        if (at.aligned > talign(t) && t->kind != TY_FUNC) {
+        if (at.aligned && at.aligned > talign(t) && t->kind != TY_FUNC) {
             t = copytype(t);
             t->align = at.aligned;
         }

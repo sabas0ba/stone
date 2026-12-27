@@ -56,6 +56,7 @@ struct tdecl {
     int special;            /* 1 構築子，2 解体子，3 変換関数 */
     int hasbody;
     int isvar;
+    int isstatic, isexplicit;   /* クラスの中の宣言の指定 (外の定義には書かない) */
     struct targ *pat;       /* 部分特殊化・クラスの外の定義の X<...> */
     int npat;
     struct param *params;   /* 関数の仮引数の型紙 */
@@ -96,6 +97,7 @@ struct tmpl {
     struct instkey *keys;
 };
 
+static struct scope *declscope;
 static int patmode;             /* 型紙を読んでいる */
 static int nogt;                /* > を実引数の並びの終わりとして読む */
 static int lazybody;            /* メンバ関数の本体を，使われる時まで読まない */
@@ -118,6 +120,7 @@ static void goto_tok(long i);
 static struct sym *explicit_fn(struct node *n);
 static struct sym *deduce_fntype(struct tmpl *t, struct targ *ea, int ne, struct type *ft);
 static struct sym *deduce_call(struct tmpl *t, struct targ *ea, int ne, struct node **av, int n);
+static struct sym *deduce_conv(struct tmpl *t, struct type *to);
 static int more_special(struct tmpl *a, struct tmpl *b);
 static void read_fn_targs(struct node *n);
 static struct node *default_arg(struct param *p);
@@ -201,8 +204,8 @@ static struct sym *lookup_in(struct scope *sc, struct name *n, int tagonly)
     for (s = n->decls; s; s = s->ndecl) {
         if (s->sc != sc || (ordlim && s->ord > ordlim))
             continue;
-        if (s->kind == SY_TAG)
-            tag = s;
+        if (s->kind == SY_TAG || s->isinjected)
+            tag = s;            /* クラス自身の名前も，同名のメンバに隠れる */
         else if (!tagonly)
             r = s;      /* 並びは新しい順なので，最初に宣言されたものが残る */
         else if (s->kind == SY_TYPEDEF && isclassy(s->ty))
@@ -290,6 +293,10 @@ static struct sym *qualified(long i, long *end, struct name **last, struct scope
         *lastsc = in;
         s = in ? lookup_ns(in, *last, 0) : lookup(*last, 0);
         i++;
+        if (s && toks[i].kind == T_PUNCT && toks[i].punct == P_SCOPE
+            && s->kind != SY_NAMESPACE && !istypesym(s))
+            /* :: の前では，変数や関数の名前を見ない (C++98 3.4.3) */
+            s = in ? lookup_ns(in, *last, 1) : lookup(*last, 1);
         if (s && toks[i].kind == T_PUNCT && toks[i].punct == '<') {
             if (s->kind == SY_TEMPLATE && (!s->tmpl || s->tmpl->isclass))
                 s = template_id(s->tmpl, (int)s->val, i, &i);
