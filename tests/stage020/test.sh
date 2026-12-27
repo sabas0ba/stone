@@ -363,6 +363,9 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         r=$?
         grep '^FAIL' "$out/stage3.log" | head -10
         report $r "$(tail -1 "$out/stage3.log") (stone の OS の上の GCC が自分自身を訳した .o)"
+        sh tools/gen20.sh src > "$out/src.log" 2>&1
+        r=$?
+        report $r "$(tail -1 "$out/src.log") (stone の OS の上の cc1plus が，GCC のソースを前処理から訳した)"
     else
         echo "skip cc1 を stone の OS の上で組む節と GCC の自己訳 (数時間かかる。STONE_GEN20_SELF=1 で走る)"
     fi
