@@ -24,7 +24,8 @@ GCC 7.5.0 を訳す C++ の処理系の設計を記録する。受ける C++ の
 | `ncc2` | C と C++ の処理系 (3〜4 章) |
 | `nas2` | `nas1` に，`.section` の COMDAT group の指定と `SHT_GROUP` の出力を足す。届かない条件分岐 (±4 KiB) は，GAS と同じく逆の条件の分岐と `j` の組に直す。GCC はこれをアセンブラに任せている |
 | `nld2` | `nld1` に，同じ名前の group を 1 つだけ残す処理を足す |
-| `nxx` | `g++` の命令行を受けるドライバ。`ncc` と同じ作りにする。GCC の `Makefile` を stone の上で回す段で作り，それまでは台本 (`tools/gen20.sh`) が段を順に呼ぶ |
+| `kernel33` | `kernel32` の fd をすべて「開いたファイルの記述」の番号で持ち，`dup` (23) と `dup3` (24) を足す。`collect2` がリンカの出力をファイルで受けるために使う |
+| ドライバ | GCC の `xgcc`・`xg++`・`collect2` をそのまま使う (H10)。子の起動は，`fork` を使わない `pex-djgpp.c` (libiberty) にし，それが要る `spawnve` などを `libc30` の `process.h` に置く。それまでは台本 (`tools/gen20.sh`) が段を順に呼ぶ |
 | `predef-ncc2.h` | ncc2 が前もって定義するマクロ。`ncc1` と同じく GCC 4.6.4 と名乗る。`__OPTIMIZE__` は定義しない |
 | `libc30` | libc29 を psABI で組める形にしたもの。可変長引数・`alloca`・`offsetof` は処理系の組込みを使い，起動と syscall の入口は `.s` で書く。C++ から使えるように原型に `const` を付け，見出しを `extern "C"` で包む。FILE は 4 KiB の緩衝を持ち，`exit` と `spawn` の前に出す。割付けは `app30.lds`。GCC が呼ぶ 64 bit のシフト・乗算・比較と，桁を数える関数 (libgcc の一部) を `gccrt.c` に置く |
 | `libsf1` | 浮動小数点の実行時 (`__adddf3`・`__muldf3`・`__fixdfsi` など。`float` と `double`)。ncc2 はその呼出しを出す。算法は `sf1.h` に 1 つだけ置き，ncc2 の定数の畳込みと共用する |
@@ -147,6 +148,7 @@ G6 の後は，生成物を使って cc1 を組む。cc1 の C++ の単位は 43
 | H7 | cc1 と cc1plus を GCC 7.5.0 自身の `-O2` で訳し (host の cc1 と cc1plus)，`nas2`・`nld2` で組んで stone の OS で走らせる | 試験と，GCC の単位 3 つ (`vec`・`cfg`・`recog`) の `.s` が，host の g++ で組んだものと一致する |
 | H8 | H7 の cc1plus と cc1 を stone の OS の上で走らせて，自分自身の単位をすべて訳す | `.o` 1,388 個がすべて H7 のものとバイト単位で一致する |
 | H9 | H7 の cc1plus に，stone の OS の上で前処理もさせる。定義済みマクロは GCC 自身のものを使う | GCC の単位 6 つを元のソースから訳した `.s` が，host の cc1plus のものとバイト単位で一致する |
+| H10 | GCC のドライバ (`xgcc`・`xg++`・`collect2`) を stone の OS で走らせ，1 つの命令でソースから実行形式まで作る | C と C++ の試験が期待と同じ出力を出し，誤ったソースの診断と終了コードが host の `xgcc` と一致する |
 
 cc1 の構成と比べ方は次のとおり決める。
 
@@ -161,4 +163,4 @@ cc1 の構成と比べ方は次のとおり決める。
 
 1. **`ncc2` の速さと記憶域。** 生成器の単位は前処理した後で最大 1.2 MB，cc1 の単位は最大 3.8 MB ある。stone で組んだ `ncc2` が OS の上で要る時間と記憶域を，G1 と G5 で測る
 2. **`ncc1` の誤訳。** 上の `if (0)` の誤訳は `ncc1` (第 18 段) に残っている。`ncc1` で組んだ Linux 5.4 では `sched_rt_handler` が影響を受け，sysctl で書いた値を元へ戻す。凍結した第 18 段を直すか，Linux を `ncc2` で組み直すかを決める
-3. **ドライバと `Makefile`。** GCC の `Makefile` を stone の OS の上で回すには，`gcc`・`g++` の命令行を受けるドライバが要る。GCC の `xgcc` を使うか，`ncc` と同じ作りのもの (2 章の `nxx`) を書くかを決める。`xgcc` は子の起動に `fork` と `exec` を使うが，kernel32 は `spawn` だけを持つ
+3. **既定の結合と `Makefile`。** `xgcc` の既定の結合は `crt0.o`・`-lgcc`・`-lc` を探す。H10 は前置部と書庫を命令行で渡す。GCC の `libgcc` を stone の上で組むか，`libc30` の `gccrt.c` を `libgcc.a` として置くかと，GCC の `Makefile` を stone の `make` で回す範囲を決める

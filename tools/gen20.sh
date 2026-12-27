@@ -26,6 +26,8 @@
 #                        単位をすべて訳して .o を比べる。途中から続けられる
 #   gen20.sh src [<gcc7 からの相対のソース>...]
 #                        boot で作った cc1plus に，stone の OS の上で前処理から訳させる
+#   gen20.sh link-driver xgcc・xg++・collect2 を stone の OS の実行形式に組む
+#   gen20.sh driver      それらを stone の OS で走らせ，1 つの命令でソースから実行形式まで作る
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -48,12 +50,13 @@ ext=$(cd "$repo_root/docs/external" 2> /dev/null && pwd -P) || {
     exit 1
 }
 src="$ext/gcc7"
-work="$repo_root/tmp/gen20"
+work=${STONE_GEN20_WORK:-$repo_root/tmp/gen20}      # 別の作業領域を使う時は絶対経路で渡す
 ref="$repo_root/tmp/g7"
 libc="$repo_root/stage020/libc30/include"
 cxx="$repo_root/stage020/cxxrt1/include"
 h="$repo_root/tmp/ncc2/host"
 HOSTCC=${HOSTCC:-gcc}
+HOSTCXX=${HOSTCXX:-g++}
 jobs=${STONE_GEN20_JOBS:-$(nproc)}
 
 self_max=${STONE_GEN20_SELF_MAX:-8000000}   # self の 1 束の，前処理した大きさの合計
@@ -168,7 +171,14 @@ units() {
     cc1plus) awk '$2 != "cxx" { next } $1 == "cc1" { in_cc1[$3] = 1 } $1 == "cc1plus" { u[$3] = $4 }
                   END { for (o in u) if (!(o in in_cc1)) print o, u[o] }' "$ref/units.txt" | sort; return ;;
     cc1c) cc1c_units; return ;;
-    *) die "units c|cxx|cc1|cc1plus|cc1c" ;; esac
+    # ドライバ (xgcc・xg++・collect2) のうち cc1 と重ならない単位。C++ と C に分ける
+    drv) awk '$2 != "cxx" { next } $1 == "cc1" { in_cc1[$3] = 1 }
+              $1 ~ /^(xgcc|xg\+\+|Tcollect2)$/ { u[$3] = $4 }
+              END { for (o in u) if (!(o in in_cc1)) print o, u[o] }' "$ref/units.txt" | sort; return ;;
+    # 子の起動は，fork を使わない DJGPP の実装 (libc30 の process.h) にする
+    drvc) for u in pex-djgpp pex-common make-temp-file mkstemps regex strverscmp unlink-if-ordinary; do
+              echo "libiberty/$u.o libiberty/$u.c"; done; return ;;
+    *) die "units c|cxx|cc1|cc1plus|cc1c|drv|drvc" ;; esac
     {
     awk -v k="$k" '$1 ~ /^build\// && $2 == k { print $3, $4 }' "$ref/units.txt"
     if [ "$k" = cc ]; then
@@ -236,7 +246,7 @@ obj1() {
     [ -f "$f" ] || f="$work/gcc/$s"     # 生成した単位
     b="$work/obj/$(echo "${o%.o}" | tr / _)"
     lang="-x c -std=gnu89"; flag=
-    case "$k" in cxx | cc1 | cc1plus) lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++' ;; esac
+    case "$k" in cxx | cc1 | cc1plus | drv) lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++' ;; esac
     # 単位ごとの -D は，host で組んだ時の命令行から取る
     nr=$(awk -v o="$o" '$2 == o { print $4; exit }' "$ref/compiles.txt")
     set --
@@ -252,6 +262,8 @@ obj1() {
     gmp/mpn/*) set -- -DHAVE_CONFIG_H -D__GMP_WITHIN_GMP "-DOPERATION_$(basename "$s" .c)" ;;
     gmp/*) set -- -DHAVE_CONFIG_H -D__GMP_WITHIN_GMP ;;
     mpfr/*) eval "set -- $(makevar "$work/mpfr/src/Makefile" DEFS)" ;;  # config.h を持たない
+    # DJGPP の <fcntl.h> が持つ名前。stone のファイルに文字と 2 進の別は無い
+    libiberty/pex-djgpp.c) set -- -DHAVE_CONFIG_H -DO_BINARY=0 -DO_TEXT=0 ;;
     *) set -- -DHAVE_CONFIG_H "$@" ;;
     esac
     # long double の関数は cc1 からは呼ばれないが，要る関数と同じ単位に入っている。
@@ -296,9 +308,9 @@ objs() {
     ! awk -F'\t' '$2 != "ok" { bad = 1 } END { exit !bad }' "$work/objs-$1.txt"
 }
 
-# cc1 か cc1plus ($1) に結合する C++ の単位の .o
+# 実行形式 $1 (cc1・cc1plus・xgcc など) に結合する C++ の単位の .o
 prog_objs() {
-    cat "$work"/objs-cc1.txt "$work"/objs-cc1plus.txt 2> /dev/null > "$work/objs-all.txt" || true
+    cat "$work"/objs-cc1.txt "$work"/objs-cc1plus.txt "$work"/objs-drv.txt 2> /dev/null > "$work/objs-all.txt" || true
     awk -v p="$1" 'FNR == NR { if ($1 == p && $2 == "cxx") u[$3] = 1; next } $1 in u' \
         "$ref/units.txt" "$work/objs-all.txt" > "$work/objs-of-$1.txt"
     oklist "$work/objs-of-$1.txt"
@@ -312,6 +324,93 @@ link_cc1() {
         $(prog_objs "$1") "$work/cc1lib.a" "$work/lib/libc30.a" \
         || die "結合できない: $1"
     echo "$1: $(wc -c < "$work/bin/$1") バイト"
+}
+
+# xgcc・xg++・collect2 を結合する。先に objs cc1・cc1c・drv・drvc が要る
+link_driver() {
+    mkdir -p "$work/bin"
+    for p in xgcc xg++ Tcollect2; do
+        # shellcheck disable=SC2046
+        "$h/nld2" -T stage020/app30.lds -o "$work/bin/${p#T}" "$work/lib/libc30_posix_crt0_s.o" \
+            $(prog_objs "$p") $(oklist "$work/objs-drvc.txt") "$work/cc1lib.a" "$work/lib/libc30.a" \
+            || die "結合できない: $p"
+        echo "${p#T}: $(wc -c < "$work/bin/${p#T}") バイト"
+    done
+}
+
+# GCC のドライバを stone の OS で走らせる。C と C++ の試験を 1 つずつの命令で訳し，
+# 組み，結合して走らせ，.expect・host の g++ の出力と比べる。誤ったソースの診断と
+# 終了コードは host の xgcc と比べる。as と ld は nas2 と nld2 である
+driver() {
+    d="$work/driver"
+    rm -rf "$d"
+    mkdir -p "$d/root/tmp" "$d/root/inc" "$d/host"
+    cp "$work/bin/xgcc" "$work/bin/xg++" "$work/bin/collect2" "$d/root/"
+    cp "$work/bin/cc1.gcc" "$d/root/cc1"
+    cp "$work/bin/cc1plus.gcc" "$d/root/cc1plus"
+    sh tools/ncc20.sh app "$work/lib" "$d/as" stage020/nas2.c
+    sh tools/ncc20.sh app "$work/lib" "$d/ld" stage020/nld2.c
+    cp "$d/as" "$d/ld" "$work/lib/libc30.a" stage020/app30.lds tests/stage018/c/abi.s "$d/root/"
+    cp "$work/lib/libc30_posix_crt0_s.o" "$d/root/crt0.o"
+    cp -r "$libc" "$d/root/inc/c"
+    cp -r "$cxx" "$d/root/inc/cxx"
+    find "$d/root/inc" -name '*.license' -exec rm -f {} +
+    # 前置部と書庫を自分で渡す。既定の -lgcc -lc と crt0.o の探索は使わない
+    f='-B/ -march=rv32ima -mabi=ilp32 -O2 -w -nostdinc'
+    l='-nostdlib -T app30.lds crt0.o'
+    {
+        echo 'xgcc -dumpversion'
+        for t in tests/stage018/c/*.c tests/stage020/c/*.c; do
+            b=$(basename "$t" .c) x=
+            cp "$t" "$d/root/"
+            [ "$b" = abi ] && x=' abi.s'
+            echo "xgcc $f $l -o $b $b.c$x libc30.a"
+            echo "$b > $b.out"
+            echo "echo \"rc \$?\" >> $b.out"
+        done
+        # C++ は前処理もさせる。-c と結合を分ける
+        for t in tests/stage020/libc/class.cc tests/stage020/libc/tmpl.cc; do
+            b=$(basename "$t" .cc)
+            cp "$t" "$d/root/"
+            "$HOSTCXX" -std=gnu++98 -w -funsigned-char -fno-exceptions -fno-rtti -o "$d/$b" "$t" \
+                || die "ホストで組めない: $t"
+            (cd "$d" && "./$b" > "$b.want")
+            echo "xg++ $f -std=gnu++98 -fno-exceptions -fno-rtti -isystem inc/cxx -isystem inc/c -c $b.cc"
+            echo "xg++ $f $l -o $b $b.o libc30.a"
+            echo "$b > $b.out"
+        done
+    } > "$d/root/go.sh"
+    # 誤りの診断。host と同じ命令を走らせる
+    printf 'int f (void) { return x; }\n' > "$d/root/bad.c"
+    printf '#include "none.h"\n' > "$d/root/bad2.c"
+    printf 'struct s { int a; };\nint f (s *p) { return p->b; }\n' > "$d/root/bad3.cc"
+    cat > "$d/bad.sh" <<'EOF'
+xgcc -B@ -c bad.c
+echo "rc $?"
+xgcc -B@ -c bad2.c
+echo "rc $?"
+xg++ -B@ -c bad3.cc
+echo "rc $?"
+xgcc -B@ -c nothere.c
+echo "rc $?"
+xgcc -B@ -fno-such-option -c bad.c
+echo "rc $?"
+EOF
+    cp "$d/root"/bad*.c* "$d/host/"
+    (cd "$d/host" && sed "s|-B@|-B$ref/obj/gcc/|" ../bad.sh > bad.sh \
+        && PATH="$ref/obj/gcc:$PATH" sh bad.sh > ../host.console 2>&1)
+    sed 's|-B@|-B/|' "$d/bad.sh" >> "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=134217728 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    { echo 7.5.0; cat "$d/host.console"; } | diff -u - "$d/out.console" | head -20 > "$d/diff"
+    [ ! -s "$d/diff" ] || { echo "FAIL  driver: 診断か終了コードが違う"; cat "$d/diff"; rc=1; }
+    for t in tests/stage018/c/*.expect tests/stage020/c/*.expect "$d"/class.want "$d"/tmpl.want; do
+        b=$(basename "${t%.*}")
+        if cmp -s "$t" "$d/out/$b.out"; then n=$((n + 1)); else echo "FAIL  driver $b"; rc=1; fi
+    done
+    echo "driver: $n 個のプログラムを xgcc・xg++ で組んで走らせた"
+    return $rc
 }
 
 # 単位の表 $1 (cc1・cc1c) を，前処理した大きさの合計が self_max を超えないように
@@ -343,7 +442,7 @@ self_batch() {
         echo "nas2 -o $b.o t.s"
         echo "echo \"nas2 $b \$?\""
     done < "$d/list" > "$d/root/go.sh"
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_IMGSIZE=268435456 \
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 \
         sh tools/os18.sh run "$d/root" "$d/out" || return 1
     bad=0
     while read -r b; do
@@ -410,7 +509,7 @@ self_link() {
         echo 'nld2 -T app30.lds -o cc1 crt0.o --whole-archive cc1obj.a --no-whole-archive cc1lib.a libc30.a'
         echo "echo \"nld2 \$?\""
     } > "$d/root/go.sh"
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=4096 \
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=4096 \
         sh tools/os18.sh run "$d/root" "$d/out"
     cmp -s "$d/out/cc1" "$work/bin/cc1" || { head -5 "$d/out.console"; echo "FAIL  self-link: cc1"; return 1; }
     rm -rf "$d/root" "$d/out/o" "$d/out/l"
@@ -455,7 +554,7 @@ cc1_same() {
         echo "echo \"rc $n \$?\""
     done > "$d/root/go.sh"
     (cd "$d/host" && PATH="$ref/obj/gcc:$PATH" sh ../root/go.sh > ../host.console 2>&1)
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0
     cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $p $opt: 終了コードか診断が違う"; rc=1; }
     n=0
@@ -518,7 +617,7 @@ gcc_run() {
     printf 'ncc2 -o c.s c.i\nncc2 -x c++ -o cc.s cc.i\n' >> "$d/root/go.sh"
     "$h/ncc2" -o "$d/c.s" "$d/root/c.i"
     "$h/ncc2" -x c++ -o "$d/cc.s" "$d/root/cc.i"
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0 n=0
     for f in tests/stage018/c/*.expect tests/stage020/c/*.expect; do
         b=$(basename "$f" .expect)
@@ -621,7 +720,7 @@ stage3_batch() {
         echo "nas2 -o ${b##*/}.o t.s"
         echo "echo \"nas2 $b \$?\""
     done < "$d/list" > "$d/root/go.sh"
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_IMGSIZE=268435456 \
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 \
         sh tools/os18.sh run "$d/root" "$d/out" || return 1
     bad=0
     while read -r b i; do
@@ -719,7 +818,7 @@ src_same() {
         mkdir -p "$d/root/$(dirname "$f")"
         cp "$f" "$d/root/$f"
     done
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_MAXENT=4096 sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_MAXENT=4096 sh tools/os18.sh run "$d/root" "$d/out"
     rc=0 n=0
     for f in "$d"/host/*.s; do
         if cmp -s "$f" "$d/out/${f##*/}"; then n=$((n + 1)); else echo "FAIL  src ${f##*/}"; rc=1; fi
@@ -868,7 +967,7 @@ run() {
     # 名前だけで呼ぶ (argv[0] を出力に書く生成器がある)
     hb=$(host_bin "$g")
     (cd "$d/host" && PATH="$hb:$PATH" sh ../root/go.sh > ../host.console 2>&1)
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0
     cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $g: 終了コードか端末の出力が違う"; rc=1; }
     if runs "$g" | grep -q '^- '; then
@@ -907,7 +1006,7 @@ iberty() {
     "$h/nld2" -T stage020/app30.lds -o "$d/root/t" "$work/lib/libc30_posix_crt0_s.o" "$d/t.o" \
         "$work/libiberty.a" "$work/lib/libc30.a"
     echo t > "$d/root/boot"
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     diff -u "$d/host.out" "$d/out.console" && echo "ok    iberty"
 }
 
@@ -922,6 +1021,8 @@ iberty) iberty ;;
 link) link "$1" ;;
 link-cc1) link_cc1 cc1 ;;
 link-cc1plus) link_cc1 cc1plus ;;
+link-driver) link_driver ;;
+driver) driver ;;
 self) self ;;
 self-batch) self_batch "$1" ;;
 self-link) self_link ;;
