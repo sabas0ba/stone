@@ -359,8 +359,12 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         sh tools/gen20.sh cc1plus.gcc "-O2 -march=rv32ima -w -fno-exceptions -fno-rtti -fpermissive" \
             "$out/vec.ii" "$out/cfg.ii" "$out/recog.ii" > "$out/units.gcc.log" 2>&1
         report $? "boot: GCC の単位 vec・cfg・recog の .s も一致する"
+        sh tools/gen20.sh stage3 > "$out/stage3.log" 2>&1
+        r=$?
+        grep '^FAIL' "$out/stage3.log" | head -10
+        report $r "$(tail -1 "$out/stage3.log") (stone の OS の上の GCC が自分自身を訳した .o)"
     else
-        echo "skip cc1 を stone の OS の上で組む節と GCC の自己訳 (1 時間半ほどかかる。STONE_GEN20_SELF=1 で走る)"
+        echo "skip cc1 を stone の OS の上で組む節と GCC の自己訳 (数時間かかる。STONE_GEN20_SELF=1 で走る)"
     fi
 else
     echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
