@@ -22,6 +22,8 @@
 #   gen20.sh boot        cc1 と cc1plus を GCC 7.5.0 自身で訳した実行形式にする
 #                        (tmp/gen20/bin/{cc1,cc1plus}.gcc)。cc1.gcc などの名前で上の cc1 と
 #                        同じように走らせて比べられる
+#   gen20.sh stage3      boot で作った cc1 と cc1plus を stone の OS の上で走らせ，自分自身の
+#                        単位をすべて訳して .o を比べる。途中から続けられる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -53,6 +55,7 @@ HOSTCC=${HOSTCC:-gcc}
 jobs=${STONE_GEN20_JOBS:-$(nproc)}
 
 self_max=${STONE_GEN20_SELF_MAX:-8000000}   # self の 1 束の，前処理した大きさの合計
+stage3_max=${STONE_GEN20_STAGE3_MAX:-4000000}   # 同じく stage3 の 1 束
 run_jobs=${STONE_GEN20_RUN_JOBS:-2}     # 同時に動かす QEMU の数
 all_gens='gengenrtl genchecksum genhooks gengtype gencheck genmodes genconstants
     genenums genmddeps gencfn-macros genmatch genattr genattr-common gencodes
@@ -463,6 +466,8 @@ cc1_same() {
     return $rc
 }
 
+lib_flags=-fno-tree-loop-distribute-patterns
+
 # host の cc1 で $1 を訳し，nas2 で $2 (.o) にする。残りは cc1 の選択肢。cc1 が
 # stone の OS の上でも同じ .s を出すことは，C の試験について gen20.sh cc1 で見る。繰返しを memset などの呼出しに直させない (libc 自身を訳すため)
 gcc_obj() {
@@ -470,7 +475,8 @@ gcc_obj() {
         -isystem "$libc" -o "${2%.o}.i" "$1" || return 1
     in=$1 o=$2
     shift 2
-    "$ref/obj/gcc/cc1" -quiet -march=rv32ima -w -fno-tree-loop-distribute-patterns "$@" \
+    # shellcheck disable=SC2086
+    "$ref/obj/gcc/cc1" -quiet -march=rv32ima -w $lib_flags "$@" \
         -fpreprocessed "${o%.o}.i" -o "${o%.o}.s" || die "GCC で訳せない: $in"
     "$h/nas2" -o "$o" "${o%.o}.s" || die "nas2 で組めない: $in"
 }
@@ -528,28 +534,37 @@ gcc_run() {
     return $rc
 }
 
+# GCC の単位 (cxx と cc) と libc30 (lib) を GCC 自身で訳す時の選択肢
+gcc_flags() {
+    case "$1" in
+    cxx) f='-std=gnu++98 -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fpermissive' ;;
+    cc) f='-std=gnu99 -fgnu89-inline' ;;
+    lib) echo "-quiet -march=rv32ima -w $lib_flags -O2 -ffreestanding -fpreprocessed"; return ;;
+    esac
+    echo "-quiet -march=rv32ima -O2 -w -fno-common $f -fpreprocessed"
+}
+
 # 前処理済みの単位 $2 ($1 は cxx か cc) を host の cc1plus か cc1 の -O2 で訳し，
 # nas2 で .o にする。「単位 状態」を出す
 gccobj1() {
-    d="$work/gccobj" i="$work/obj/$2.i" st=ok
-    if [ "$1" = cxx ]; then
-        set -- "$2" cc1plus -std=gnu++98 -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fpermissive
-    else
-        set -- "$2" cc1 -std=gnu99 -fgnu89-inline
+    b="$work/gccobj/$2" i="$work/obj/$2.i" st=ok p=cc1
+    [ "$1" = cc ] || p=cc1plus
+    # 入力と道具より新しい .o があれば使う (止まっても続きから始められる)
+    if [ "$b.o" -nt "$i" ] && [ "$b.o" -nt "$h/nas2" ] && [ "$b.o" -nt "$ref/obj/gcc/$p" ]; then
+        echo "$2 ok"
+        return
     fi
     # GCC 7 の RISC-V には -mlong-double-64 が無い。libc30 は long double を double と
     # 同じ型とするので，GMP・MPFR・MPC の単位は型の名前を書き換えて訳す
-    case "$1" in
+    case "$2" in
     gmp_* | mpfr_* | mpc_*)
-        sed 's/long  *double/double/g' "$i" > "$d/$1.i"
-        i="$d/$1.i" ;;
+        sed 's/long  *double/double/g' "$i" > "$b.i"
+        i="$b.i" ;;
     esac
-    b="$d/$1" p=$2
-    shift 2
-    "$ref/obj/gcc/$p" -quiet -march=rv32ima -O2 -w -fno-common "$@" -fpreprocessed "$i" \
-        -o "$b.s" 2> "$b.err" || st=$p
-    [ "$st" != ok ] || "$h/nas2" -o "$b.o" "$b.s" 2> "$b.err" || st=nas2
-    echo "${b##*/} $st"
+    # shellcheck disable=SC2046
+    "$ref/obj/gcc/$p" $(gcc_flags "$1") "$i" -o "$b.s" 2> "$b.err" || st=$p
+    [ "$st" != ok ] || { "$h/nas2" -o "$b.new" "$b.s" 2> "$b.err" && mv "$b.new" "$b.o"; } || st=nas2
+    echo "$2 $st"
 }
 
 # cc1 と cc1plus を GCC 7.5.0 自身の -O2 で訳し，stone の OS の実行形式にする
@@ -586,6 +601,77 @@ boot_link() {
             "$work/gccobj/libc.a" || die "結合できない: $p.gcc"
         echo "$p.gcc: $(wc -c < "$work/bin/$p.gcc") バイト"
     done
+}
+
+# 束 $1 の単位を，stone の OS の上の cc1plus.gcc か cc1.gcc と nas2 で訳し，boot が
+# 作った .o と比べる。同じなら印を置く
+stage3_batch() {
+    d="$work/stage3/$1" k=${1%-*} p=cc1
+    [ "$k" != cxx ] || p=cc1plus
+    rm -rf "$d"
+    mkdir -p "$d/root"
+    cp "$work/stage3/bin/$p" "$work/stage3/bin/nas2" "$d/root/"
+    awk -v b="$1" '$1 == b { print $2, $3 }' "$work/stage3/batches.txt" > "$d/list"
+    while read -r b i; do
+        cp "$i" "$d/root/${b##*/}.i"
+        echo "$p $(gcc_flags "$k") ${b##*/}.i -o t.s"
+        echo "echo \"$p $b \$?\""
+        echo "nas2 -o ${b##*/}.o t.s"
+        echo "echo \"nas2 $b \$?\""
+    done < "$d/list" > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_IMGSIZE=268435456 \
+        sh tools/os18.sh run "$d/root" "$d/out" || return 1
+    bad=0
+    while read -r b i; do
+        cmp -s "$d/out/${b##*/}.o" "$work/gccobj/$b.o" || { echo "FAIL  $b"; bad=1; }
+    done < "$d/list"
+    [ "$bad" = 0 ] || return 1
+    rm -rf "$d/root" "$d/out"
+    : > "$work/stage3/$1.ok"
+    echo "ok    $1 ($(grep -c . "$d/list") 単位)"
+}
+
+# GCC の自己訳。boot が作った cc1 と cc1plus を stone の OS の上で走らせて，自分自身の
+# 単位と libc30 をすべて訳す。.o がすべて同じなら，結合した結果も同じになる
+stage3() {
+    s="$work/stage3"
+    mkdir -p "$s/bin"
+    sh tools/ncc20.sh app "$work/lib" "$s/bin/nas2.new" stage020/nas2.c
+    cp "$work/bin/cc1.gcc" "$s/bin/cc1.new"
+    cp "$work/bin/cc1plus.gcc" "$s/bin/cc1plus.new"
+    for p in cc1 cc1plus nas2; do
+        if ! cmp -s "$s/bin/$p.new" "$s/bin/$p"; then
+            mv "$s/bin/$p.new" "$s/bin/$p"
+            rm -f "$s"/*.ok             # 道具が変われば，前の結果は使えない
+        fi
+    done
+    {
+        cat "$work/objs-cc1.txt" "$work/objs-cc1plus.txt" | awk -F'\t' '{ print "cxx", $1 }'
+        awk -F'\t' '{ print "cc", $1 }' "$work/objs-cc1c.txt"
+        (cd "$work/gccobj" && for f in lib/*.i; do echo "lib ${f%.i}.o"; done)
+    } | while read -r k o; do
+        case "$k" in
+        lib) b=${o%.o} i="$work/gccobj/$b.i" ;;
+        *) b=$(echo "${o%.o}" | tr / _) i="$work/obj/$b.i"
+           case "$b" in gmp_* | mpfr_* | mpc_*) i="$work/gccobj/$b.i" ;; esac ;;
+        esac
+        echo "$k $b $i $(wc -c < "$i")"
+    done | awk -v max="$stage3_max" '
+        $1 != k || sum + $4 > max || cnt >= 40 { if ($1 != k) n = 0; k = $1; n++; sum = cnt = 0 }
+        { sum += $4; cnt++; printf "%s-%03d %s %s\n", k, n, $2, $3 }' > "$s/batches.new"
+    awk '{ print $3 }' "$s/batches.new" | while read -r i; do cksum < "$i"; done > "$s/sum.new"
+    if ! cmp -s "$s/batches.new" "$s/batches.txt" || ! cmp -s "$s/sum.new" "$s/sum.txt"; then
+        rm -f "$s"/*.ok
+        mv "$s/batches.new" "$s/batches.txt"
+        mv "$s/sum.new" "$s/sum.txt"
+    fi
+    awk '{ print $1 }' "$s/batches.txt" | sort -u | while read -r b; do
+        [ -e "$s/$b.ok" ] || echo "$b"
+    done | xargs -P "$run_jobs" -n 1 sh tools/gen20.sh stage3-batch || true
+    n=$(awk '{ print $1 }' "$s/batches.txt" | sort -u | grep -c .)
+    ok=$(find "$s" -maxdepth 1 -name '*.ok' | grep -c .) || true
+    echo "stage3: $(grep -c . "$s/batches.txt") 単位を $n 束に分け，$ok 束が一致"
+    [ "$n" -gt 0 ] && [ "$ok" = "$n" ]
 }
 
 # 生成器 $1 (build/genX) を結合する。先に objs c と objs cxx が要る
@@ -789,6 +875,8 @@ gcc-run) gcc_run "$1" ;;
 gccobj1) gccobj1 "$@" ;;
 boot) boot ;;
 boot-link) boot_link ;;
+stage3) stage3 ;;
+stage3-batch) stage3_batch "$1" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
     # shellcheck disable=SC2086
@@ -808,5 +896,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac
