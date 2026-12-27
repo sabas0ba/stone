@@ -16,6 +16,7 @@ extern "C" {
 #endif
 
 int isalnum(int c);
+int isascii(int c);             /* 7 bit に収まるか */
 int isalpha(int c);
 int iscntrl(int c);
 int isdigit(int c);

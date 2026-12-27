@@ -3,11 +3,14 @@
 #
 #   gen20.sh config      GMP・libiberty・gcc/ を stone の libc (libc30) と C++ の
 #                        header (cxxrt1) で configure し，生成物を揃える
-#   gen20.sh units <c|cxx|cc1>  単位の一覧 (「obj source」)。c と cxx は生成器に要るもの，
-#                        cc1 は cc1 の C++ の単位
-#   gen20.sh objs <c|cxx|cc1>   その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
+#   gen20.sh units <c|cxx|cc1|cc1c>  単位の一覧 (「obj source」)。c と cxx は生成器に要るもの，
+#                        cc1 は cc1 の C++ の単位，cc1c は cc1 に結合する C の単位
+#   gen20.sh objs <c|cxx|cc1|cc1c>   その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
+#   gen20.sh link-cc1    cc1 を stone の OS の実行形式に組む (tmp/gen20/bin/cc1)
+#   gen20.sh cc1 "<選択肢>" [<file.c>...]
+#                        cc1 を stone の OS で走らせ，.s と診断を host の cc1 と比べる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -68,16 +71,21 @@ configure() {
 config() {
     [ -s "$ref/units.txt" ] || die "host で組んだ基準が無い (sh tools/gcc7.sh build; sh tools/gcc7.sh units)"
     mkdir -p "$work"
+    # shellcheck disable=SC2016
+    printf 'print-%%:\n\t$(info $($*))@:\n' > "$work/print.mk"    # makevar が使う
     sh tools/ncc20.sh lib "$work/lib"
     # libc30 が定義する関数。ncc2 の .o は標準の ELF なので host の readelf で読める
     readelf -Ws "$work/lib"/*.o 2> /dev/null \
         | awk '$4 == "FUNC" && $5 == "GLOBAL" && $7 != "UND" { print $8 }' | sort -u > "$work/libc.funcs"
     triple=$(sh "$src/config.guess")
-    # gmp.h は limb を 32 bit にする。中身は使わない (GCC の system.h が読むだけ)
+    # GMP は limb を 32 bit にし，機械語を使わない構成にする
     rm -rf "$work/gmp"
     mkdir -p "$work/gmp"
-    (cd "$work/gmp" && env ac_cv_sizeof_unsigned_long=4 ac_cv_sizeof_mp_limb_t=4 \
+    # shellcheck disable=SC2046
+    (cd "$work/gmp" && env CPPFLAGS="-nostdinc -isystem $libc" \
+        ac_cv_sizeof_unsigned_long=4 ac_cv_sizeof_mp_limb_t=4 \
         ac_cv_sizeof_unsigned=4 ac_cv_sizeof_unsigned_short=2 ac_cv_sizeof_void_p=4 \
+        $(sh "$repo_root/tools/gcc17.sh" func-cache "$work" "$ext/gmp/configure") \
         sh "$ext/gmp/configure" --host=none-unknown-elf --build="$triple" \
         --disable-assembly --disable-shared CC="$HOSTCC" CC_FOR_BUILD="$HOSTCC" \
         > configure.log 2>&1) || die "gmp の configure が落ちた ($work/gmp/configure.log)"
@@ -87,8 +95,35 @@ config() {
         CXX="g++ -std=gnu++98 -nostdinc++ -isystem $cxx" CXXFLAGS='-O0 -w -fpermissive'
     configure libdecnumber "$src/libdecnumber/configure" --srcdir="$src/libdecnumber" \
         --target=riscv32-unknown-elf
+    # ncc2 は __sync_* と __atomic_* の組込みを持たない (スレッドは無い)
+    libbacktrace_cv_sys_sync=no libbacktrace_cv_sys_atomic=no
+    export libbacktrace_cv_sys_sync libbacktrace_cv_sys_atomic
     configure libbacktrace "$src/libbacktrace/configure" --srcdir="$src/libbacktrace" \
         --host="$triple" --disable-shared
+    # 表の生成物。生成する側は host の cc で組む
+    make -C "$work/gmp" fac_table.h sieve_table.h fib_table.h mpn/fib_table.c \
+        mp_bases.h mpn/mp_bases.c trialdivtab.h mpn/jacobitab.h mpn/perfsqr.h \
+        > "$work/gmp/gen.log" 2>&1 || die "gmp の表が作れない ($work/gmp/gen.log)"
+    # MPFR と MPC の configure は GMP に結合できるかを試すので，その試験にだけ
+    # host の基準が組んだ書庫 (tmp/g7/pre) を使う。訳す時の gmp.h は上のもの
+    for d in mpfr mpc; do
+        rm -rf "${work:?}/$d"
+        mkdir -p "$work/$d"
+        # shellcheck disable=SC2046
+        (cd "$work/$d" && env LDFLAGS="-L$ref/pre/lib" ac_cv_sizeof_long=4 ac_cv_sizeof_int=4 \
+            CPPFLAGS="-nostdinc -isystem $libc -I$work/gmp -I$ext/mpfr/src" \
+            $(sh "$repo_root/tools/gcc17.sh" func-cache "$work" "$ext/$d/configure") \
+            mpfr_cv_c_long_double_format=double \
+            sh "$ext/$d/configure" --host=none-unknown-elf --build="$triple" --disable-shared \
+            CC="$HOSTCC" > configure.log 2>&1) || die "$d の configure が落ちた ($work/$d/configure.log)"
+        echo "configured $d" >&2
+    done
+    make -C "$work/mpfr/src" mparam.h > "$work/mpfr/gen.log" 2>&1 \
+        || die "mpfr の生成物が作れない ($work/mpfr/gen.log)"
+    # libc30 の mmap は malloc した領域を返し，ページ境界に揃わない。configure は
+    # OS の名前だけで使えると決めるので，使えないと言う (ggc-page は malloc を使う)
+    gcc_cv_func_mmap_file=no gcc_cv_func_mmap_anon=no gcc_cv_func_mmap_dev_zero=no
+    export gcc_cv_func_mmap_file gcc_cv_func_mmap_anon gcc_cv_func_mmap_dev_zero
     configure gcc "$src/gcc/configure" --srcdir="$src/gcc" --build="$triple" --host="$triple" \
         --target=riscv32-unknown-elf --enable-languages=c,c++ --disable-plugin \
         --disable-nls --disable-shared CFLAGS='-O0 -w' CXXFLAGS='-O0 -w -fpermissive' \
@@ -113,7 +148,8 @@ config() {
 # glibc から取っているので，libiberty のものを足す
 units() {
     case "$1" in c) k=cc ;; cxx) k=cxx ;; cc1) awk '$1 == "cc1" && $2 == "cxx" { print $3, $4 }' "$ref/units.txt" | sort -u; return ;;
-    *) die "units c|cxx|cc1" ;; esac
+    cc1c) cc1c_units; return ;;
+    *) die "units c|cxx|cc1|cc1c" ;; esac
     {
     awk -v k="$k" '$1 ~ /^build\// && $2 == k { print $3, $4 }' "$ref/units.txt"
     if [ "$k" = cc ]; then
@@ -123,21 +159,65 @@ units() {
     } | sort -u
 }
 
+# configure した Makefile $1 の変数 $2 の値
+makevar() {
+    make -s -C "$(dirname "$1")" -f "$(basename "$1")" -f "$work/print.mk" "print-$2"
+}
+
+# cc1 に結合する C の単位。libiberty・libbacktrace は configure が選んだ単位，
+# libdecnumber・zlib は host の cc1 と同じ単位，GMP・MPFR・MPC は書庫のすべて
+cc1c_units() {
+    # shellcheck disable=SC2016
+    {
+    # libiberty は host の cc1 と同じ単位，生成器が使う単位と，libc30 に無い関数
+    units c
+    echo libiberty/strsignal.o libiberty/strsignal.c
+    awk '$1 == "cc1" && $2 == "cc" && $3 ~ /^(libiberty|libdecnumber|zlib)/ { print $3, $4 }' \
+        "$ref/units.txt"
+    { echo dwarf.c fileline.c posix.c sort.c state.c
+      for v in BACKTRACE_FILE FORMAT_FILE VIEW_FILE ALLOC_FILE; do
+          makevar "$work/libbacktrace/Makefile" $v
+      done
+    } | tr ' ' '\n' | sed -n 's,^\(.*\)\.[a-z]*$,libbacktrace/\1.o libbacktrace/\1.c,p'
+    { echo tal-reent.c
+      for v in libgmp_la_SOURCES MPF_OBJECTS MPZ_OBJECTS MPQ_OBJECTS PRINTF_OBJECTS \
+               SCANF_OBJECTS RANDOM_OBJECTS; do makevar "$work/gmp/Makefile" $v; done
+      { makevar "$work/gmp/mpn/Makefile" OFILES
+        makevar "$work/gmp/mpn/Makefile" nodist_libmpn_la_OBJECTS; } | tr ' ' '\n' | sed 's,^\(..*\)$,mpn/\1,'
+    } | tr ' ' '\n' | sed -n 's,\$U,,; s,^\(.*\)\.\(c\|lo\)$,gmp/\1.o gmp/\1.c,p'
+    makevar "$work/mpfr/src/Makefile" libmpfr_la_SOURCES | tr ' ' '\n' \
+        | sed -n 's|^\(.*\)\.c$|mpfr/\1.o mpfr/src/\1.c|p'
+    makevar "$work/mpc/src/Makefile" libmpc_la_SOURCES | tr ' ' '\n' \
+        | sed -n 's|^\(.*\)\.c$|mpc/\1.o mpc/src/\1.c|p'
+    } | sort -u
+}
+
 # 1 単位を .o にし，「obj 状態 大きさ」を出す
 obj1() {
     k=$1; o=$2; s=$3
     case "$s" in
     libiberty/*) inc="-I$work/libiberty -I$src/include" ;;
+    libdecnumber/*) inc="-I$work/libdecnumber -I$src/libdecnumber" ;;
+    libbacktrace/*) inc="-I$work/libbacktrace -I$src/libbacktrace -I$src/include" ;;
+    zlib/*) inc="-I$src/zlib" ;;
+    gmp/*) inc="-I$work/gmp -I$work/gmp/mpn -I$ext/gmp -I$ext/gmp/mpn" ;;
+    mpfr/*) inc="-I$work/mpfr/src -I$ext/mpfr/src -I$work/gmp" ;;
+    mpc/*) inc="-I$work/mpc -I$ext/mpc/src -I$ext/mpfr/src -I$work/gmp" ;;
     libcpp/*) inc="-I$work/libcpp -I$src/libcpp -I$src/include -I$src/libcpp/include" ;;
     *) inc="-I$work/gcc -I$src/gcc -I$src/include -I$src/libcpp/include -I$work/gmp
         -I$ext/mpfr/src -I$ext/mpc/src -I$src/libdecnumber -I$src/libdecnumber/dpd
         -I$work/libdecnumber -I$src/libbacktrace -I$work/libbacktrace -I$src/zlib" ;;
     esac
     f="$src/$s"
+    case "$s" in
+    gmp/* | mpfr/* | mpc/*)             # 生成した単位を先に見る
+        f="$work/$s"
+        [ -f "$f" ] || f="$ext/$s" ;;
+    esac
     [ -f "$f" ] || f="$work/gcc/$s"     # 生成した単位
     b="$work/obj/$(echo "${o%.o}" | tr / _)"
     lang="-x c -std=gnu89"; flag=
-    if [ "$k" != c ]; then lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++'; fi
+    case "$k" in cxx | cc1) lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++' ;; esac
     # 単位ごとの -D は，host で組んだ時の命令行から取る
     nr=$(awk -v o="$o" '$2 == o { print $4; exit }' "$ref/compiles.txt")
     set --
@@ -149,8 +229,17 @@ obj1() {
             case "$a" in -D*) set -- "$@" "$a" ;; esac
         done
     fi
+    case "$s" in
+    gmp/mpn/*) set -- -DHAVE_CONFIG_H -D__GMP_WITHIN_GMP "-DOPERATION_$(basename "$s" .c)" ;;
+    gmp/*) set -- -DHAVE_CONFIG_H -D__GMP_WITHIN_GMP ;;
+    mpfr/*) eval "set -- $(makevar "$work/mpfr/src/Makefile" DEFS)" ;;  # config.h を持たない
+    *) set -- -DHAVE_CONFIG_H "$@" ;;
+    esac
+    # long double の関数は cc1 からは呼ばれないが，要る関数と同じ単位に入っている。
+    # ncc2 は binary128 を扱わないので，double と同じ型として訳す
+    case "$s" in gmp/* | mpfr/* | mpc/*) flag=-mlong-double-64 ;; esac
     # shellcheck disable=SC2086
-    if ! "$HOSTCC" -E $lang -undef -nostdinc -include "$repo_root/stage020/predef-ncc2.h" -DHAVE_CONFIG_H "$@" $inc -isystem "$libc" \
+    if ! "$HOSTCC" -E $lang -undef -nostdinc -include "$repo_root/stage020/predef-ncc2.h" "$@" $inc -isystem "$libc" \
         -o "$b.i" "$f" 2> "$b.err"; then st=pp
     elif ! "$h/ncc2" $flag -o "$b.s" "$b.i" 2> "$b.err"; then st=ncc2
     elif ! "$h/nas2" -o "$b.o" "$b.s" 2> "$b.err"; then st=nas2
@@ -162,6 +251,11 @@ obj1() {
     fi
 }
 
+# 表 $1 のうち訳せた単位の .o の経路
+oklist() {
+    awk -F'\t' '$2 == "ok" { print $1 }' "$1" | sed "s|/|_|g; s|^|$work/obj/|"
+}
+
 objs() {
     [ -s "$work/gcc/auto-host.h" ] || die "configure していない (gen20.sh config)"
     mkdir -p "$work/obj"
@@ -169,14 +263,67 @@ objs() {
     sed "s|^|$1 |" "$work/units-$1.txt" | xargs -P "$jobs" -n 3 sh tools/gen20.sh obj1 \
         | LC_ALL=C sort > "$work/objs-$1.txt"
     cat "$work/objs-$1.txt"
+    if [ "$1" = cc1c ]; then
+        rm -f "$work/cc1lib.a"
+        # shellcheck disable=SC2046
+        "$h/nar1" rcs "$work/cc1lib.a" $(oklist "$work/objs-cc1c.txt")
+    fi
     if [ "$1" = c ]; then
         # C の部品は libiberty だけである。host の build と同じく書庫にする
         rm -f "$work/libiberty.a"
         # shellcheck disable=SC2046
-        "$h/nar1" rcs "$work/libiberty.a" $(awk -F'\t' '$2 == "ok" { print $1 }' "$work/objs-c.txt" \
-            | sed "s|/|_|g; s|^|$work/obj/|")
+        "$h/nar1" rcs "$work/libiberty.a" $(oklist "$work/objs-c.txt")
     fi
     ! awk -F'\t' '$2 != "ok" { bad = 1 } END { exit !bad }' "$work/objs-$1.txt"
+}
+
+# cc1 を結合する。先に objs cc1 と objs cc1c が要る
+link_cc1() {
+    mkdir -p "$work/bin"
+    # shellcheck disable=SC2046
+    "$h/nld2" -T stage020/app30.lds -o "$work/bin/cc1" "$work/lib/libc30_posix_crt0_s.o" \
+        $(oklist "$work/objs-cc1.txt") "$work/cc1lib.a" "$work/lib/libc30.a" \
+        || die "結合できない: cc1"
+    echo "cc1: $(wc -c < "$work/bin/cc1") バイト"
+}
+
+# .word の値を 32 bit の符号なしに揃える。GCC は浮動小数点の定数を host の long の
+# 配列で持ち，同じ 32 bit の値を，long が 64 bit なら正，32 bit なら負で書く
+norm_word() {
+    awk '$1 == ".word" && $2 ~ /^-[0-9]+$/ { printf "\t.word\t%.0f\n", $2 + 4294967296; next }
+         { print }' "$1"
+}
+
+# cc1 を stone の OS で走らせ，出した .s を host の g++ で組んだ同じ cc1 のものと
+# 比べる。$1 は選択肢 (空白で区切る)，残りは C のソース (既定は C の試験すべて)。
+# 端末に出る診断も比べる
+cc1_same() {
+    opt=$1
+    shift
+    [ $# -gt 0 ] || set -- tests/stage018/c/*.c tests/stage020/c/*.c
+    d="$work/cc1run/$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
+    rm -rf "$d"
+    mkdir -p "$d/root" "$d/host"
+    cp "$work/bin/cc1" "$d/root/"
+    for t in "$@"; do
+        n=$(basename "$t")
+        cp "$t" "$d/root/$n"
+        cp "$t" "$d/host/$n"
+        echo "cc1 -quiet $opt $n -o ${n%.*}.s"
+        echo "echo \"rc $n \$?\""
+    done > "$d/root/go.sh"
+    (cd "$d/host" && PATH="$ref/obj/gcc:$PATH" sh ../root/go.sh > ../host.console 2>&1)
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0
+    cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  cc1 $opt: 終了コードか診断が違う"; rc=1; }
+    n=0
+    for f in "$d"/host/*.s; do
+        norm_word "$d/out/${f##*/}" > "$d/norm.s" 2> /dev/null || true
+        if norm_word "$f" | cmp -s - "$d/norm.s"; then n=$((n + 1)); else echo "FAIL  cc1 $opt ${f##*/}"; rc=1; fi
+    done
+    [ "$n" -gt 0 ] || rc=1
+    echo "cc1 $opt: $n / $# 個の .s が一致"
+    return $rc
 }
 
 # 生成器 $1 (build/genX) を結合する。先に objs c と objs cxx が要る
@@ -370,6 +517,8 @@ obj1) obj1 "$@" ;;
 objs) objs "$1" ;;
 iberty) iberty ;;
 link) link "$1" ;;
+link-cc1) link_cc1 ;;
+cc1) cc1_same "$@" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
     # shellcheck disable=SC2086
@@ -389,5 +538,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1> | objs <c|cxx|cc1> | link <build/genX> | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1c> | objs <c|cxx|cc1|cc1c> | link <build/genX> | link-cc1 | cc1 <opt> [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac

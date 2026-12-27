@@ -171,13 +171,22 @@ static void merge_defaults(struct type *a, struct type *b)
     }
 }
 
+/* 区間の中の extern 宣言が指す範囲: 囲むいちばん内側の名前空間 (C++98 3.5 の 7)。
+ * メンバ関数の中でも，クラスのメンバにはならない */
+static struct scope *linkage_scope(struct scope *sc)
+{
+    if (sc->kind == SCP_BLOCK)
+        while (sc->kind != SCP_NS)
+            sc = sc->up;
+    return sc;
+}
+
 /* 今の宣言と同じものの前の宣言。無ければ 0。関数は仮引数の並びまで同じもの */
 static struct sym *cxx_redecl(struct name *n, int kind, struct type *ty)
 {
     struct scope *sc = declscope ? declscope : curscope;
     struct sym *s;
-    while (sc->kind == SCP_BLOCK)
-        sc = sc->up;            /* 局所の extern は名前空間のものを指す */
+    sc = linkage_scope(sc);
     for (s = n->decls; s; s = s->ndecl) {
         if (s->sc != sc || s->alias_of || s->kind == SY_TAG || s->kind == SY_TEMPLATE)
             continue;
