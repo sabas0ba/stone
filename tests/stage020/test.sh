@@ -290,6 +290,18 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
     r=$?
     awk -F'\t' '$2 != "ok"' "$out/objs-cc1.txt" | head -10
     report $r "objs: cc1 の C++ の単位 $(grep -c '	ok	' "$out/objs-cc1.txt") / $(grep -c . "$out/objs-cc1.txt") 個を ncc2 で訳す"
+    sh tools/gen20.sh objs cc1c > "$out/objs-cc1c.txt" 2>&1
+    report $? "objs: cc1 に結合する C の単位 $(grep -c . "$out/objs-cc1c.txt") 個を ncc2 で訳す"
+    sh tools/gen20.sh link-cc1 > "$out/cc1.log" 2>&1
+    report $? "link: $(tail -1 "$out/cc1.log")"
+    # 選択肢ごとに作業の directory が別なので並べて走らせる
+    printf '%s\n' -O0 -O2 -Os | xargs -P 3 -I '{}' sh -c \
+        'sh tools/gen20.sh cc1 "$1" > "$2/cc1$1.log" 2>&1 && : > "$2/cc1$1.ok"' sh '{}' "$out"
+    for o in -O0 -O2 -Os; do
+        sed 's/^/   /' "$out/cc1$o.log"
+        [ -e "$out/cc1$o.ok" ]
+        report $? "cc1: stone の OS で走らせた cc1 $o の出力が，ホストの g++ で組んだものと一致する"
+    done
 else
     echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
 fi
@@ -299,11 +311,19 @@ section "ncc2: C の出力を ncc1 から変えていない (Linux 5.4 の C の
 if [ -n "$hostcc" ] && [ -d tmp/linux19/kblog-stone/out ]; then
     find tmp/linux19/kblog-stone/out -name '*.i' \
         | xargs -P "$(nproc)" -n 8 sh tools/ncc20.sh same > "$out/same.log" 2>&1
-    grep '^DIFF' "$out/same.log" | head -5
+    # ncc1 が誤訳する単位。if (0) の中のラベルの本体を，上から来た実行が飛び越さない
+    # (tests/stage020/c/dead.c)。ncc2 で直したので，この 3 単位だけは違う
+    cat > "$out/known.txt" <<'EOF'
+kernel_sched_rt.o.i
+kernel_smpboot.o.i
+mm_page_alloc.o.i
+EOF
+    sed -n 's|^DIFF *[^ ]*/\([^ /]*\) .*|\1|p' "$out/same.log" | sort > "$out/diff.txt"
+    diff "$out/known.txt" "$out/diff.txt" | head -5
     n=$(grep -c '^same' "$out/same.log")
     echo "   同じ $n 単位"
-    [ "$n" -gt 0 ] && ! grep -q '^DIFF' "$out/same.log"
-    report $? "same: .s が ncc1 とバイト単位で一致する"
+    [ "$n" -gt 0 ] && cmp -s "$out/known.txt" "$out/diff.txt"
+    report $? "same: .s が ncc1 とバイト単位で一致する (ncc1 の誤訳を直した 3 単位を除く)"
 else
     echo "skip Linux の C の単位が無い (sh tools/fetch.sh linux54，sh tools/kbuildlog.sh run，sh tools/linux19.sh pre)。**この節は検査していない**"
 fi

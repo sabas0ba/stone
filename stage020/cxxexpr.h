@@ -19,6 +19,7 @@ static struct node *mkcallee(struct name *nm, struct sym *s, int isqualified);
 static int is_paramlist(long i);
 static void exception_spec(void);
 static struct name *declname(void);
+static struct scope *linkage_scope(struct scope *sc);
 static struct sym *cxx_redecl(struct name *n, int kind, struct type *ty);
 static void merge_defaults(struct type *a, struct type *b);
 static void cxx_decls(int inbrace);

@@ -11,9 +11,10 @@
  *   - __builtin_alloca。sp を下げて領域を取る。関数の出口は sp を s0 から
  *     戻すので，後始末は要らない
  *
- * long double は扱わない (出会えば止まる)。
+ * long double (binary128) は扱わない (出会えば止まる)。-mlong-double-64 を付ける
+ * と double と同じ型にする。
  *
- *   ncc2 [-x c|c++] [-o <出力.s>] [-mcmodel=medlow|medany] [<入力.i>]
+ *   ncc2 [-x c|c++] [-o <出力.s>] [-mcmodel=medlow|medany] [-mlong-double-64] [<入力.i>]
  *
  * 前処理済みの C を読み，GNU as の書式のアセンブリ (nas1 の入力) を出す。
  * 入力を省くと標準入力を，-o を省くと標準出力を使う。0x04 は入力の終わり
@@ -718,6 +719,8 @@ struct type {
     int proto;              /* 原型がある */
     struct type *ptrto;     /* この型へのポインタ (使い回す) */
     int memq;               /* C++: メンバ関数の修飾 */
+    int knr;                /* 仮引数を名前だけで並べた関数 (K&R の形) */
+    struct node *vla;       /* 可変長の配列の長さの式 */
     struct tdep *dep;       /* C++: 型紙の中身 */
 };
 
@@ -737,6 +740,7 @@ static struct type ty_ullong;
 static struct type ty_float;
 static struct type ty_double;
 static struct type ty_ldouble;
+static int ldouble64;           /* long double を double と同じ型にする (-mlong-double-64) */
 
 /* 基本の型 (実行時に埋める。構造体の初期化子の書き方に依らないため) */
 static void init_types(void)
@@ -1061,6 +1065,7 @@ struct sym {
         isexplicit : 1, ismutable : 1, isimplicit : 1, isdeleting : 1, isinjected : 1,
         isspec : 1,         /* 明示的な特殊化 */
         isblockfn : 1;      /* 区間の中の extern 宣言の別名 */
+    struct sym *vlaptr;     /* 可変長の配列の置き場を指す変数 */
     long ord;               /* 宣言の通し番号 */
     struct tmpl *tmpl;      /* SY_TEMPLATE (型紙の中の仮引数なら 0) */
     struct inst *finst;     /* 関数テンプレートの具体化 */
@@ -1702,7 +1707,7 @@ static void declspec(struct dspec *d, int allow_sclass)
     else if (nfloat)
         d->ty = &ty_float;
     else if (ndouble)
-        d->ty = nlong ? &ty_ldouble : &ty_double;
+        d->ty = nlong && !ldouble64 ? &ty_ldouble : &ty_double;
     else if (nshort)
         d->ty = nunsigned ? &ty_ushort : &ty_short;
     else if (nlong >= 2)
@@ -2093,12 +2098,53 @@ static struct param *param_list(int *variadic, int *proto);
 static int declscope_is_class(void);
 static struct scope *declscope; /* 直前の宣言子の名前が修飾されていれば，その範囲 */
 
+/* 仮引数の型の調整: 配列はポインタに，関数は関数へのポインタに */
+static struct type *param_type(struct type *t)
+{
+    if (t->kind == TY_ARRAY)
+        return qualify(ptrto(t->base), t->qual);
+    return t->kind == TY_FUNC ? ptrto(t) : t;
+}
+
+/* K&R の形の関数の定義の，本体の前にある仮引数の宣言。宣言の無いものは int。
+ * 既定の昇格で型の変わる仮引数 (char・short・float) は，呼ぶ側の渡し方が原型の
+ * 有無で違うので扱わない。残りは原型のある定義と同じになる */
+static void knr_params(struct type *f)
+{
+    struct param *p;
+    while (!ispunct_('{')) {
+        struct dspec d;
+        declspec(&d, 1);
+        if (!d.ty)
+            perr("仮引数の宣言か関数の本体が要る");
+        do {
+            struct name *n;
+            struct type *t = declarator(d.ty, &n);
+            for (p = f->params; p && p->name != n; p = p->next)
+                ;
+            if (!p || !n || p->ty)
+                perr("仮引数の並びに無いか，2 度目の宣言");
+            p->ty = param_type(t);
+        } while (accept_p(','));
+        expect_p(';');
+    }
+    for (p = f->params; p; p = p->next) {
+        if (!p->ty)
+            p->ty = &ty_int;
+        if (p->ty->kind == TY_FLOAT
+            || (isint(p->ty) && p->ty->kind != TY_ENUM && tsize(p->ty) < 4))
+            perr("K&R の形の関数の，昇格する型の仮引数は扱わない");
+    }
+    f->proto = 1;
+}
+
 /* 宣言子の後ろの [] と () */
 static struct type *suffixes(struct type *base)
 {
     if (accept_p('[')) {
         i64 len = -1;
         struct type *t;
+        struct node *vla = 0;
         while (accept_kw(K_STATIC) || accept_kw(K_CONST) || accept_kw(K_VOLATILE)
                || accept_kw(K_RESTRICT))
             ;
@@ -2114,16 +2160,22 @@ static struct type *suffixes(struct type *base)
         }
         if (!ispunct_(']')) {
             struct node *e = assign_expr();
-            if (!eval_int(e, &len))
-                perr("配列の長さが定数でない (可変長の配列は持たない)");
-            if (len < 0)
+            if (!eval_int(e, &len)) {
+                if (cxx || !curfn)
+                    perr("配列の長さが定数でない");
+                vla = e;
+                len = -1;
+            } else if (len < 0)
                 perr("配列の長さが負");
         }
         expect_p(']');
         base = suffixes(base);
         if (base->kind == TY_FUNC)
             perr("関数の配列は書けない");
+        if (base->vla)
+            perr("2 次元以上の可変長の配列は扱わない");
         t = arrayof(base, len);
+        t->vla = vla;
         return t;
     }
     if (ispunct_('(') && !(cxx && !is_paramlist(tp + 1))) {
@@ -2133,6 +2185,7 @@ static struct type *suffixes(struct type *base)
             struct scope *savesc = declscope;
             t->params = param_list(&t->variadic, &t->proto);
             declscope = savesc;
+            t->knr = !t->proto && t->params;
         }
         while (cxx && (iskw(K_THROW) || iskw(K_CONST) || iskw(K_VOLATILE))) {
             /* メンバ関数の修飾 */
@@ -2233,8 +2286,15 @@ static struct param *param_list(int *variadic, int *proto)
         return 0;
     }
     if (!cxx && tok()->kind == T_IDENT && !typedef_name(tok())) {
-        /* K&R の名前の並びは持たない */
-        perr("原型でない関数の定義 (K&R の形) は扱わない");
+        /* K&R の名前の並び。型は本体の前の宣言が決める (knr_params) */
+        *proto = 0;
+        do {
+            tail->next = xmalloc(sizeof(struct param));
+            tail = tail->next;
+            tail->name = expect_ident();
+        } while (accept_p(','));
+        expect_p(')');
+        return head.next;
     }
     for (;;) {
         struct dspec d;
@@ -2258,11 +2318,7 @@ static struct param *param_list(int *variadic, int *proto)
         parse_attrs(&d.at);
         if (d.at.mode)
             t = apply_mode(t, d.at.mode);
-        /* 仮引数の型の調整: 配列はポインタに，関数は関数へのポインタに */
-        if (t->kind == TY_ARRAY)
-            t = qualify(ptrto(t->base), t->qual);
-        else if (t->kind == TY_FUNC)
-            t = ptrto(t);
+        t = param_type(t);
         p = xmalloc(sizeof(struct param));
         p->ty = t;
         p->name = pn;
@@ -2393,6 +2449,14 @@ static struct node *decay(struct node *n)
 {
     struct node *a;
     n = constvar(n);
+    if (n->op == N_COMMA && (n->ty->kind == TY_ARRAY || n->ty->kind == TY_FUNC)) {
+        /* カンマ式の右の配列と関数 */
+        a = xmalloc(sizeof(struct node));
+        *a = *n;
+        a->b = decay(n->b);
+        a->ty = a->b->ty;
+        return a;
+    }
     if (n->ty->kind == TY_ARRAY) {
         a = mknode(N_ADDR, ptrto(n->ty->base));
         a->a = n;
@@ -2815,6 +2879,8 @@ static struct node *mkvar(struct sym *s)
         n->ty = ptrto(s->ty->base);
         return mkderef(n);
     }
+    if (s->vlaptr)
+        return mkderef(conv(mkvar(s->vlaptr), ptrto(s->ty)));
     return n;
 }
 
@@ -3027,7 +3093,7 @@ static struct node *primary_expr(void)
         long l = (long)strlen(t->str);
         int hex = t->str[0] == '0' && (t->str[1] == 'x' || t->str[1] == 'X');
         if (t->str[l - 1] == 'l' || t->str[l - 1] == 'L')
-            ft = &ty_ldouble;
+            ft = ldouble64 ? &ty_double : &ty_ldouble;
         else if ((t->str[l - 1] == 'f' || t->str[l - 1] == 'F')
                  && (!hex || strchr(t->str, 'p') || strchr(t->str, 'P')))
             ft = &ty_float;
@@ -3218,6 +3284,8 @@ static struct node *postfix_tail(struct node *n)
 
 static struct node *sizeof_type(struct type *t)
 {
+    if (t->vla)
+        perr("可変長の配列の sizeof は扱わない");
     if (t->kind == TY_FUNC || t->kind == TY_VOID)
         return mknum(1, &ty_uint);
     return mknum(tsize(t), &ty_uint);
@@ -4864,8 +4932,7 @@ static struct sym *global_sym(struct name *n, int kind, struct type *ty, int scl
         s->ty = ty;
         s->file = curfile;
         s->line = curline;
-        for (s->sc = curscope; cxx && s->sc->kind == SCP_BLOCK; s->sc = s->sc->up)
-            ;
+        s->sc = cxx ? linkage_scope(curscope) : curscope;
     }
     s->externc = externc;
     s->sclass = sclass;
@@ -4932,6 +4999,21 @@ static void funcdef(struct sym *s, struct type *t)
     curfn = 0;
 }
 
+/* 可変長の配列 s の置き場を __builtin_alloca で取る文。置き場は関数を抜けるまで
+ * 残るので，繰り返しの中の宣言は (繰り返すたびに積もるため) 受けない */
+static struct node *vla_alloc(struct sym *s)
+{
+    struct type *pt = ptrto(s->ty->base);
+    struct node *a = mknode(N_BUILTIN, ptrto(&ty_void));
+    if (loopdepth)
+        perr("繰り返しと switch の中の可変長の配列は扱わない");
+    a->val = 30;
+    a->a = conv(binop(N_MUL, conv(decay(s->ty->vla), &ty_uint),
+                      mknum(tsize(s->ty->base), &ty_uint)), &ty_uint);
+    s->vlaptr = newtemp(pt);
+    return exprstmt(mkassign(mkvar(s->vlaptr), conv(a, pt)));
+}
+
 static void declaration(int global, struct node ***tail)
 {
     struct dspec d;
@@ -4957,6 +5039,10 @@ static void declaration(int global, struct node ***tail)
         parse_attrs(&at);
         if (!n)
             perr("宣言の名前が要る");
+        if (t->kind == TY_FUNC && t->knr && global && !ispunct_(',') && !ispunct_(';'))
+            knr_params(t);
+        if (t->vla && (global || d.sclass))
+            perr("可変長の配列は自動変数だけである");
         if (at.mode && t->kind != TY_FUNC && !d.at.mode)
             t = apply_mode(t, at.mode);
         if (at.aligned && at.aligned > talign(t) && t->kind != TY_FUNC) {
@@ -5069,7 +5155,10 @@ static void declaration(int global, struct node ***tail)
                 s->at.regname = at.asmlabel;
                 s->at.asmlabel = 0;
             }
-            add_local(s);
+            if (t->vla)
+                **tail = vla_alloc(s), *tail = &(**tail)->next;
+            else
+                add_local(s);
             if (cxx && cxx_local_init(s, tail)) {
                 /* クラスと，( ) で囲んだ初期化子 */
             } else if (accept_p('=')) {
@@ -5087,7 +5176,7 @@ static void declaration(int global, struct node ***tail)
                 **tail = in;
                 *tail = &in->next;
             }
-            if (tsize(s->ty) == 0 && s->ty->kind == TY_ARRAY && s->ty->len < 0)
+            if (tsize(s->ty) == 0 && s->ty->kind == TY_ARRAY && s->ty->len < 0 && !s->vlaptr)
                 perr("大きさの決まらない局所の配列");
         }
         if (!accept_p(','))
@@ -6922,17 +7011,24 @@ static struct val gen(struct node *n)
 
 /* ==== 文の生成 ==== */
 
-/* 文の中に外から跳び込めるラベル (goto のラベル・case・default) があるか */
-static int has_label(struct node *n)
+/* 文の中に外から跳び込めるラベルがあるか。goto のラベルと，外の switch の case と
+ * default である (cases が 0 なら case は中の switch のもので，数えない) */
+static int has_entry(struct node *n, int cases)
 {
     for (; n; n = n->next) {
-        if (n->op == S_LABEL || n->op == S_CASE || n->op == S_DEFAULT)
+        int in = cases && n->op != S_SWITCH;
+        if (n->op == S_LABEL || (cases && (n->op == S_CASE || n->op == S_DEFAULT)))
             return 1;
-        if (n->op >= S_BLOCK && (has_label(n->a) || has_label(n->b) || has_label(n->c)
-                                 || has_label(n->d)))
+        if (n->op >= S_BLOCK && (has_entry(n->a, in) || has_entry(n->b, in)
+                                 || has_entry(n->c, in) || has_entry(n->d, in)))
             return 1;
     }
     return 0;
+}
+
+static int has_label(struct node *n)
+{
+    return has_entry(n, 1);
 }
 
 /* 条件の値が決まるか。ICE でなくても，&& の片側が偽・|| の片側が真に決まれば
@@ -7635,11 +7731,15 @@ static void gen_stmt(struct node *n)
                     reachable |= after;
                 }
             } else {
-                int after;
+                int after, over = save && has_label(n->b) ? newlabel() : -1;
+                if (over >= 0)
+                    jump(over);         /* 本体に跳び込める: 上からは飛び越す */
                 reachable = 0;
                 gen_stmt(n->b);
                 after = reachable;
                 jump(lend);
+                if (over >= 0)
+                    emit_label(over);
                 reachable = save;
                 if (n->c)
                     gen_stmt(n->c);
@@ -7685,12 +7785,16 @@ static void gen_stmt(struct node *n)
         if (constcond && !c) {
             /* while (0): 本体は到達しない */
             int save = reachable;
+            if (save && has_label(body))
+                jump(lend);             /* 本体に跳び込める: 上からは飛び越す */
             reachable = 0;
             gen_stmt(body);
             curloop = lc.up;
-            emit_label(lcont);
-            emit_label(lend);
-            reachable = save;
+            place_exit(lcont, lc.cont_used);
+            if (n->op == S_FOR && n->c && reachable)
+                free_val(gen(n->c));
+            place_exit(lend, lc.brk_used);
+            reachable |= save;
             return;
         }
         /* 入口が到達せず，本体に外から入るラベルも無ければ繰返し全体が到達しない */
@@ -7749,7 +7853,7 @@ static void gen_stmt(struct node *n)
             free_val(gen(pre));
         for (c = n->cases; c; c = c->nextcase) {
             c->label = newlabel();
-            c->targeted = !isconst;
+            c->targeted = !isconst && reachable;
         }
         enter_loop(&lc, lend, -1);
         if (reachable) {
@@ -8543,6 +8647,8 @@ int main(int argc, char **argv)
             outname = argv[++i];
         else if (strcmp(argv[i], "-x") == 0 && i + 1 < argc)
             cxx = strcmp(argv[++i], "c++") == 0;
+        else if (strcmp(argv[i], "-mlong-double-64") == 0)
+            ldouble64 = 1;
         else if (strcmp(argv[i], "-mcmodel=medany") == 0)
             medany = 1;
         else if (strcmp(argv[i], "-mcmodel=medlow") == 0)
