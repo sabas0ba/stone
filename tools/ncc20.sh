@@ -237,7 +237,7 @@ os() {
         app "$l" "$d/t" "$t"
         cp "$d/t" "$d/root/t"
         echo 't arg' > "$d/root/boot"
-        OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+        OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
         rm -rf "$d/out/t" "$d/out/boot" "$d/out/dev"
         if diff -u "$d/host.out" "$d/out.console" > "$d/diff" \
             && diff -r "$d/host" "$d/out" >> "$d/diff"; then
@@ -261,7 +261,7 @@ comdat() {
     app "$1" "$d/root/t" "$2" "$3"
     rm -f "$d"/root/t.*
     echo t > "$d/root/boot"
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     n=$(grep -a -o 'COMDAT-1' "$d/root/t" | wc -l)
     [ "$n" -eq 1 ] || { echo "FAIL  comdat (重なる定義が $n 個残った)"; return 1; }
     diff -u "$d/host.out" "$d/out.console" || { echo "FAIL  comdat"; return 1; }

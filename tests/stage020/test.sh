@@ -5,7 +5,7 @@
 #
 #   1. sf1.h と sfdec1.h がホストの FPU・strtod とビット単位で一致すること
 #   2. stone で組んだ ncc2 (cc15at で組んだ種に ncc2 自身を訳させたもの) が
-#      stone の OS (kernel32) の上で走り，libsf1 と試験の C を訳せること
+#      stone の OS (kernel33) の上で走り，libsf1 と試験の C を訳せること
 #   3. 組んだものが QEMU の上でホストの gcc と同じ出力を出すこと
 #      (tests/stage020/c と，C を壊していないことの確かめに tests/stage018/c)
 #   4. 扱わない形 (long double など) を止めること
@@ -109,7 +109,7 @@ bads="bad_ld bad_ldarg bad_mod bad_ptr bad_suffix"
         echo "echo \"rc $b \$?\""
     done
 } > "$cc/root/go.sh"
-OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$cc/root" "$cc/out"
+OS18_KERNEL=kernel33.bin sh tools/os18.sh run "$cc/root" "$cc/out"
 grep -q '^rc libsf1 0$' "$cc/out.console"
 report $? "ncc2: 浮動小数点の実行時 libsf1.c を訳す"
 for b in $ctests; do
@@ -223,7 +223,7 @@ ltests=""
         echo "cd .."
     done
 } > "$lc/root/go.sh"
-OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$lc/root" "$lc/out"
+OS18_KERNEL=kernel33.bin sh tools/os18.sh run "$lc/root" "$lc/out"
 grep -q '^rc o/' "$lc/out.console" && ! grep '^rc o/' "$lc/out.console" | grep -qv ' 0$'
 report $? "libc30: 部品をすべて訳し，書庫にする"
 for b in $ltests; do
@@ -359,6 +359,16 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         sh tools/gen20.sh cc1plus.gcc "-O2 -march=rv32ima -w -fno-exceptions -fno-rtti -fpermissive" \
             "$out/vec.ii" "$out/cfg.ii" "$out/recog.ii" > "$out/units.gcc.log" 2>&1
         report $? "boot: GCC の単位 vec・cfg・recog の .s も一致する"
+        for k in drv drvc; do
+            sh tools/gen20.sh objs $k > "$out/objs-$k.txt" 2>&1
+            report $? "objs: ドライバの単位 ($k) $(grep -c . "$out/objs-$k.txt") 個を ncc2 で訳す"
+        done
+        sh tools/gen20.sh link-driver > "$out/link-driver.log" 2>&1
+        report $? "link: xgcc・xg++・collect2 を結合する"
+        sh tools/gen20.sh driver > "$out/driver.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/driver.log"
+        report $r "driver: xgcc と xg++ が stone の OS の上で，ソースから動く実行形式を作る"
         sh tools/gen20.sh stage3 > "$out/stage3.log" 2>&1
         r=$?
         grep '^FAIL' "$out/stage3.log" | head -10

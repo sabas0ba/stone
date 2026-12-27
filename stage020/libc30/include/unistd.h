@@ -4,7 +4,7 @@
  * 呼び，失敗 (-errno) を errno へ写して -1 を返す
  * (docs/stage012-os.md 6.3)。
  *
- * 非目標: fork / exec / dup / pipe。プログラムの起動は spawn
+ * 非目標: fork / exec / pipe。プログラムの起動は spawn
  * (子の終わりを待つ逐次実行。docs/stage013-tools.md 3.2) だけを持つ。
  */
 #ifndef _UNISTD_H
@@ -99,6 +99,11 @@ int getpid(void);
 /* 端末か。kernel32 は fd の先が端末かを答えないので，いつも 0 と
  * errno = ENOTTY を返す (色付けや行単位の緩衝を選ぶ側は，端末でないと読む) */
 int isatty(int fd);
+
+/* fd の複製 (posix/process.c)。同じ「開いたファイルの記述」を指し，位置を共有する。
+ * kernel33 が持つ。kernel32 以前の上では -1 と ENOSYS */
+int dup(int fd);
+int dup2(int from, int to);
 void _exit(int status);
 
 /* 実行時の上限を訊く (第 25 世代。docs/stage017-gcc.md 8.9)。
