@@ -19,6 +19,9 @@
 #                        cc1 か cc1plus を stone の OS で走らせ，.s と診断を host の cc1 と比べる
 #   gen20.sh gcc-run "<選択肢>"
 #                        GCC の出力を nas2 と nld2 で組み，stone の OS で走らせる
+#   gen20.sh boot        cc1 と cc1plus を GCC 7.5.0 自身で訳した実行形式にする
+#                        (tmp/gen20/bin/{cc1,cc1plus}.gcc)。cc1.gcc などの名前で上の cc1 と
+#                        同じように走らせて比べられる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -424,14 +427,14 @@ cc1_same() {
     shift 2
     if [ $# -eq 0 ]; then
         case "$p" in
-        cc1) set -- tests/stage018/c/*.c tests/stage020/c/*.c ;;
+        cc1 | cc1.gcc) set -- tests/stage018/c/*.c tests/stage020/c/*.c ;;
         *) set -- tests/stage020/cxx/*.cc tests/stage020/libc/*.cc ;;
         esac
     fi
     d="$work/cc1run/$p$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
     rm -rf "$d"
     mkdir -p "$d/root" "$d/host"
-    cp "$work/bin/$p" "$d/root/"
+    cp "$work/bin/$p" "$d/root/${p%.gcc}"
     for t in "$@"; do
         n=$(basename "$t") f=
         case "$n" in
@@ -439,10 +442,11 @@ cc1_same() {
             n=${n%.cc}.ii f='-fpreprocessed -std=gnu++98 '
             "$HOSTCC" -E -x c++ -std=gnu++98 -undef -nostdinc -include stage020/predef-ncc2.h \
                 -isystem "$cxx" -isystem "$libc" -o "$d/root/$n" "$t" || die "前処理できない: $t" ;;
+        *.ii) f='-fpreprocessed -std=gnu++98 '; cp "$t" "$d/root/$n" ;;
         *) cp "$t" "$d/root/$n" ;;
         esac
         cp "$d/root/$n" "$d/host/$n"
-        echo "$p -quiet $opt $f$n -o ${n%.*}.s"
+        echo "${p%.gcc} -quiet $opt $f$n -o ${n%.*}.s"
         echo "echo \"rc $n \$?\""
     done > "$d/root/go.sh"
     (cd "$d/host" && PATH="$ref/obj/gcc:$PATH" sh ../root/go.sh > ../host.console 2>&1)
@@ -522,6 +526,66 @@ gcc_run() {
     done
     echo "gcc $opt: 試験 $n 個，ncc2 は $(wc -c < "$d/root/ncc2") バイト"
     return $rc
+}
+
+# 前処理済みの単位 $2 ($1 は cxx か cc) を host の cc1plus か cc1 の -O2 で訳し，
+# nas2 で .o にする。「単位 状態」を出す
+gccobj1() {
+    d="$work/gccobj" i="$work/obj/$2.i" st=ok
+    if [ "$1" = cxx ]; then
+        set -- "$2" cc1plus -std=gnu++98 -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fpermissive
+    else
+        set -- "$2" cc1 -std=gnu99 -fgnu89-inline
+    fi
+    # GCC 7 の RISC-V には -mlong-double-64 が無い。libc30 は long double を double と
+    # 同じ型とするので，GMP・MPFR・MPC の単位は型の名前を書き換えて訳す
+    case "$1" in
+    gmp_* | mpfr_* | mpc_*)
+        sed 's/long  *double/double/g' "$i" > "$d/$1.i"
+        i="$d/$1.i" ;;
+    esac
+    b="$d/$1" p=$2
+    shift 2
+    "$ref/obj/gcc/$p" -quiet -march=rv32ima -O2 -w -fno-common "$@" -fpreprocessed "$i" \
+        -o "$b.s" 2> "$b.err" || st=$p
+    [ "$st" != ok ] || "$h/nas2" -o "$b.o" "$b.s" 2> "$b.err" || st=nas2
+    echo "${b##*/} $st"
+}
+
+# cc1 と cc1plus を GCC 7.5.0 自身の -O2 で訳し，stone の OS の実行形式にする
+# (tmp/gen20/bin/cc1.gcc，cc1plus.gcc)。先に objs cc1・cc1plus・cc1c が要る
+boot() {
+    mkdir -p "$work/gccobj"
+    {
+        cat "$work/objs-cc1.txt" "$work/objs-cc1plus.txt" | awk -F'\t' '{ print "cxx", $1 }'
+        awk -F'\t' '{ print "cc", $1 }' "$work/objs-cc1c.txt"
+    } | sed 's|\.o$||; s|/|_|g' | xargs -P "$jobs" -n 2 sh tools/gen20.sh gccobj1 \
+        | LC_ALL=C sort > "$work/objs-gcc.txt"
+    if grep -v ' ok$' "$work/objs-gcc.txt"; then die "GCC で組めない単位がある"; fi
+    boot_link
+}
+
+# boot の後半: libc30 を訳し，結合する
+boot_link() {
+    mkdir -p "$work/gccobj/lib"
+    for f in stage020/libsf1.c stage020/cxxrt1/rt.c stage020/libc30/src/*.c stage020/libc30/posix/*.c; do
+        case "$f" in */src/morecore.c) continue ;; esac
+        gcc_obj "$f" "$work/gccobj/lib/$(echo "${f#stage020/}" | tr / _ | sed 's/\.c$/.o/')" -O2 -ffreestanding
+    done
+    for f in stage020/libc30/src/*.s stage020/libc30/posix/*.s; do
+        "$h/nas2" -o "$work/gccobj/lib/$(basename "$f" .s)_s.o" "$f"
+    done
+    rm -f "$work/gccobj/libc.a" "$work/gccobj/cc1lib.a"
+    "$h/nar1" rcs "$work/gccobj/libc.a" "$work"/gccobj/lib/*.o
+    # shellcheck disable=SC2046
+    "$h/nar1" rcs "$work/gccobj/cc1lib.a" $(oklist "$work/objs-cc1c.txt" | sed "s|$work/obj/|$work/gccobj/|")
+    for p in cc1 cc1plus; do
+        # shellcheck disable=SC2046
+        "$h/nld2" -T stage020/app30.lds -o "$work/bin/$p.gcc" "$work/gccobj/lib/crt0_s.o" \
+            $(prog_objs $p | sed "s|$work/obj/|$work/gccobj/|") "$work/gccobj/cc1lib.a" \
+            "$work/gccobj/libc.a" || die "結合できない: $p.gcc"
+        echo "$p.gcc: $(wc -c < "$work/bin/$p.gcc") バイト"
+    done
 }
 
 # 生成器 $1 (build/genX) を結合する。先に objs c と objs cxx が要る
@@ -720,8 +784,11 @@ link-cc1plus) link_cc1 cc1plus ;;
 self) self ;;
 self-batch) self_batch "$1" ;;
 self-link) self_link ;;
-cc1 | cc1plus) cc1_same "$cmd" "$@" ;;
+cc1 | cc1plus | cc1.gcc | cc1plus.gcc) cc1_same "$cmd" "$@" ;;
 gcc-run) gcc_run "$1" ;;
+gccobj1) gccobj1 "$@" ;;
+boot) boot ;;
+boot-link) boot_link ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
     # shellcheck disable=SC2086
@@ -741,5 +808,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac

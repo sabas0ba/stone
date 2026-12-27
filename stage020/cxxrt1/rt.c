@@ -70,3 +70,7 @@ void __cxa_pure_virtual(void)
  * 先頭の 1 バイトが「済んだ」を表す。thread は無い */
 int __cxa_guard_acquire(char *g) { return *g == 0; }
 void __cxa_guard_release(char *g) { *g = 1; }
+
+/* GCC が __cxa_atexit の 3 つめに渡す，共有ライブラリの目印。共有ライブラリは
+ * 無いので，値は 0 である (Itanium C++ ABI 3.3.5.2) */
+void *__dso_handle = 0;
