@@ -45,9 +45,9 @@
  *             変えても追える。+1 は 0 を「番号が無い」の意で使う
  *             呼び手のためである。カーネルの statat2 (502) が配る
  *   st_mode   **種別のビットだけ**。S_IFDIR か S_IFREG が立つ。
- *             許可ビットは 0 だが，**読む道具を置いていない** ——
- *             S_IRUSR などは定義していないので、許可を見ようとする
- *             ソースは翻訳の時点で止まる
+ *             許可ビットは 0 である。S_IRUSR などは open の 3 つめの
+ *             引数を綴るために置く (カーネルは読まない)。st_mode の
+ *             許可を見るソースは，どのファイルも許可が無いと読む
  *   st_mtime  epoch からの秒。ナノ秒の 64 bit を 10^9 で割って作る。
  *             カーネルの時計は goldfish RTC で，**本当の暦の時刻**で
  *             ある (kernel24 以降)
@@ -95,6 +95,19 @@ typedef long time_t;
 #define S_ISBLK(m)  (0)
 #define S_ISFIFO(m) (0)
 #define S_ISSOCK(m) (0)
+
+#define S_IRUSR 0400
+#define S_IWUSR 0200
+#define S_IXUSR 0100
+#define S_IRWXU 0700
+#define S_IRGRP 0040
+#define S_IWGRP 0020
+#define S_IXGRP 0010
+#define S_IRWXG 0070
+#define S_IROTH 0004
+#define S_IWOTH 0002
+#define S_IXOTH 0001
+#define S_IRWXO 0007
 
 struct stat {
   off_t st_size;                /* 長さ (バイト) */

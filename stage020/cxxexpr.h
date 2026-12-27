@@ -11,6 +11,7 @@ static struct node *promote(struct node *n);
 static void add_local(struct sym *s);
 static struct node *mknode(int op, struct type *ty);
 static int isclassy(struct type *t);
+static struct type *elemtype(struct type *t);
 static struct node *mkcallee(struct name *nm, struct sym *s, int isqualified);
 
 /* ==== 宣言子の補助 (実体は cxxdecl.h) ==== */
@@ -42,6 +43,7 @@ static struct sym *find_conversion(struct type *c, struct type *t, int *rank);
 static struct node *call_conversion(struct node *e, struct sym *s);
 static int converting_ctor(struct node *a, struct type *t);
 static struct node *to_scalar(struct node *e);
+static struct node *to_scalar_for(struct node *e, struct type *want);
 static int nontrivial(struct type *t);
 static int has_dtor(struct type *t);
 static struct node *make_object(struct type *t, struct node **av, int n);
@@ -115,6 +117,18 @@ static struct node *mkcast(struct node *e, struct type *t)
     struct node *c = mknode(N_CAST, unqual(t));
     c->a = decay(e);
     return c;
+}
+
+/* クラス t が代入演算子のテンプレートを持ち，t でも派生でもない型 r を受けるか。
+ * テンプレートは複写の代入にならないので，暗黙の代入とは別に見る (C++98 12.8 の 9) */
+static int template_assign(struct type *t, struct type *r)
+{
+    struct sym *s;
+    i64 off;
+    if (!iscomplete(t) || !t->sd->sc || (isclassy(r) && derives(r, t, &off)))
+        return 0;
+    s = lookup_in(t->sd->sc, intern("operator=", 9), 0);
+    return s && isfntmpl(s);
 }
 
 /* ==== 参照 ==== */
@@ -513,7 +527,8 @@ static struct sym *resolve(struct node *f, struct node **av, int n)
     int i;
     if (f->sym)
         add_cands(c, f->sym, lookord);
-    if (!f->val && !f->val2)
+    /* 区間の中で宣言した関数が見つかれば，引数依存の探索はしない (GCC と同じ) */
+    if (!f->val && !f->val2 && !(f->sym && f->sym->isblockfn))
         for (i = 0; i < n; i++)
             adl_type(c, nm, av[i]->ty, 0);
     i = c->n;
@@ -917,8 +932,19 @@ static struct node *cxx_primary(void)
         n = operator_name();
         s = lookup_ns(in, n, 0);
         end = tp;
+        if (!s && in->cls && strcmp(n->s, "operator=") == 0) {
+            /* 宣言の無い代入演算子を名指しで呼ぶ: 暗黙の代入 */
+            struct node *self = this_object();
+            i64 off;
+            if (!self || !derives(self->ty, in->cls, &off))
+                perr("基底でないクラスの operator= を呼んだ");
+            expect_p('(');
+            self = assign_object(subobject(self, in->cls, off), assign_expr());
+            expect_p(')');
+            return self;
+        }
     }
-    if (!s && !in && n && (!n->gsym || lookord) && strncmp(n->s, "__builtin_", 10) != 0
+    if (!s && !in && n && strncmp(n->s, "__builtin_", 10) != 0
         && toks[end].kind == T_PUNCT && toks[end].punct == '(') {
         advance();              /* 引数依存の探索だけで見つかるかもしれない */
         return mkcallee(n, 0, 0);
