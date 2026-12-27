@@ -14,9 +14,9 @@
 #   ncc20.sh app <libの出力> <出力> <file.c>...
 #                                    C を stone の OS の実行形式に組む (ホスト版の道具)
 #   ncc20.sh os <libの出力> [<test.c>...]
-#                                    libc30 の試験を stone の OS で走らせ，ホストの libc
+#                                    libc30 と C++ の試験を stone の OS で走らせ，ホストの libc
 #                                    の出力・作ったファイルと比べる (既定は
-#                                    tests/stage020/libc/*.c)。カーネルは OS18_KERNEL
+#                                    tests/stage020/libc/*.c{,c})。カーネルは OS18_KERNEL
 #   ncc20.sh same <file.i>...        ncc1 と ncc2 の .s がバイト単位で同じかを見る
 #
 # 試験の C の書き方は tools/ncc18.sh と同じ (前処理器の指令を使わない)。
@@ -120,11 +120,17 @@ libc_srcs() {
         stage020/libc30/src/*.s stage020/libc30/posix/*.s | grep -v 'src/morecore'
 }
 
-# <file.c> を <file.o> に。前処理はホストの cpp に，見出しは libc30 だけを見せる
+# <file.c> か <file.cc> を <file.o> に。前処理はホストの cpp に，見出しは
+# libc30 (C++ なら cxxrt1 も) だけを見せる
 cc1() {
-    "$HOSTCC" -E -std=gnu89 -undef -nostdinc -include stage020/predef-ncc2.h \
+    case "$1" in
+    *.cc) lang='-x c++ -std=gnu++98 -isystem stage020/cxxrt1/include'; flag='-x c++' ;;
+    *) lang='-std=gnu89'; flag= ;;
+    esac
+    # shellcheck disable=SC2086
+    "$HOSTCC" -E $lang -undef -nostdinc -include stage020/predef-ncc2.h \
         -Istage020 -Istage020/libc30/include -o "${2%.o}.i" "$1" \
-        && "$h/ncc2" -o "${2%.o}.s" "${2%.o}.i" && "$h/nas1" -o "$2" "${2%.o}.s"
+        && "$h/ncc2" $flag -o "${2%.o}.s" "${2%.o}.i" && "$h/nas1" -o "$2" "${2%.o}.s"
 }
 
 lib() {
@@ -147,7 +153,7 @@ app() {
     shift 2
     objs=
     for f in "$@"; do
-        o="$out.$(basename "$f" .c).o"
+        o="$out.$(basename "${f%.*}").o"
         cc1 "$f" "$o" || die "組めない: $f"
         objs="$objs $o"
     done
@@ -184,11 +190,12 @@ cxx1() {
     fi
 }
 
-# 出力が定義する関数の名前を g++ -m32 と比べる
+# 出力が定義する関数の名前を g++ -m32 と比べる。基底として作る・壊す入口 (C2・D2)
+# は C1・D1 と同じものとし，動的な初期化をまとめる関数は比べない
 names() {
     rc=0
     mkdir -p "$work/names"
-    [ $# -gt 0 ] || set -- $(grep -L '#include' tests/stage020/cxx/*.cc)
+    [ $# -gt 0 ] || set -- $(grep -L '#include' tests/stage020/cxx/*.cc tests/stage020/libc/*.cc)
     for t in "$@"; do
         b="$work/names/$(basename "$t" .cc)"
         "$HOSTCXX" -m32 -std=gnu++98 -w -funsigned-char -fno-exceptions -fno-rtti -S -o "$b.g.s" "$t" \
@@ -196,7 +203,8 @@ names() {
         "$h/ncc2" -x c++ -o "$b.s" "$t" || { echo "FAIL  names $t"; rc=1; continue; }
         for f in "$b.g.s" "$b.s"; do
             sed -n 's/^[ \t]*\.type[ \t]*\([^,]*\),[ \t]*[@%]function.*/\1/p' "$f" \
-                | grep -v '^__x86\.' | LC_ALL=C sort -u > "$f.names"
+                | grep -v '^__x86\.\|^_GLOBAL_\|^_Z41__static_init' \
+                | sed 's/\([CD]\)2E/\11E/' | LC_ALL=C sort -u > "$f.names"
         done
         if diff -u "$b.g.s.names" "$b.s.names" > "$b.diff"; then
             echo "ok    names $(basename "$t") ($(wc -l < "$b.s.names"))"
@@ -211,14 +219,18 @@ names() {
 os() {
     l=$1
     shift
-    [ $# -gt 0 ] || set -- tests/stage020/libc/*.c
+    [ $# -gt 0 ] || set -- tests/stage020/libc/*.c tests/stage020/libc/*.cc
     rc=0
     for t in "$@"; do
-        b=$(basename "$t" .c)
+        b=$(basename "${t%.*}")
         d="$work/os/$b"
         rm -rf "$d"
         mkdir -p "$d/host" "$d/root"
-        "$HOSTCC" -w -funsigned-char -o "$d/t.host" "$t" -lm || die "ホストで組めない: $t"
+        case "$t" in
+        *.cc) "$HOSTCXX" -std=gnu++98 -w -funsigned-char -fno-exceptions -fno-rtti \
+                -o "$d/t.host" "$t" ;;
+        *) "$HOSTCC" -w -funsigned-char -o "$d/t.host" "$t" -lm ;;
+        esac || die "ホストで組めない: $t"
         (cd "$d/host" && ../t.host arg > ../host.out) || true
         app "$l" "$d/t" "$t"
         cp "$d/t" "$d/root/t"

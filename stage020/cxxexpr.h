@@ -11,6 +11,7 @@ static struct node *promote(struct node *n);
 static void add_local(struct sym *s);
 static struct node *mknode(int op, struct type *ty);
 static int isclassy(struct type *t);
+static struct node *mkcallee(struct name *nm, struct sym *s, int isqualified);
 
 /* ==== 宣言子の補助 (実体は cxxdecl.h) ==== */
 
@@ -27,6 +28,39 @@ static struct type *declarator(struct type *base, struct name **name);
 static int is_declstart(struct token *t);
 static int loopdepth;           /* 入れ子のループと switch の深さ */
 static long condend;
+struct cleanup;
+static struct cleanup *curclean, *loopclean;
+static struct sym *global_sym(struct name *n, int kind, struct type *ty, int sclass,
+                              struct attrs *at);
+static struct node *mkvoid(struct node *e);
+static struct node *pick_overload(struct node *n, struct type *lt);
+static int derives(struct type *d, struct type *b, i64 *off);
+static int derive_depth(struct type *d, struct type *b);
+static struct node *subobject(struct node *e, struct type *t, i64 off);
+static struct node *adjust_ptr(struct node *p, struct type *to, i64 off);
+static struct sym *find_conversion(struct type *c, struct type *t, int *rank);
+static struct node *call_conversion(struct node *e, struct sym *s);
+static int converting_ctor(struct node *a, struct type *t);
+static struct node *to_scalar(struct node *e);
+static int nontrivial(struct type *t);
+static struct node *make_object(struct type *t, struct node **av, int n);
+static struct node *mkobj(struct type *t, struct node *call, int isctor);
+static struct node *virtual_fn(struct node *lv, struct sym *s);
+static struct node *method_ref(struct sym *s);
+static struct node *member_of(struct node *obj, struct sym *s, struct type *in, i64 off,
+                              int isqualified);
+static struct node *implicit_member(struct sym *s, int isq);
+static struct node *this_object(void);
+static struct node *full_expr(struct node *e);
+static struct node *builtin_fn(const char *name);
+static struct sym *vtable_sym(struct type *c);
+static struct node *construct_base(struct node *lv, struct node **av, int n);
+static struct node *assign_object(struct node *l, struct node *r);
+static struct node *field_ref(struct node *self, struct member *m);
+static void inherit_virtual(struct type *c, struct sym *s);
+static void destroy_members(struct type *c, struct node *self, struct node ***tail);
+static struct member *find_member(struct type *t, struct name *n, i64 *off);
+static void mark_ref(struct sym *s);
 
 static int externc;             /* 今の結合が C か */
 static int externone;           /* extern "C" T x; の形 (波括弧の無いもの) の中 */
@@ -64,6 +98,24 @@ static struct node *mkassign(struct node *l, struct node *r)
     return n;
 }
 
+static struct node *unconst(struct node *lv)
+{
+    struct node *n;
+    if (!lv->ty->qual)
+        return lv;
+    n = xmalloc(sizeof(struct node));
+    *n = *lv;
+    n->ty = unqual(lv->ty);
+    return n;
+}
+
+static struct node *mkcast(struct node *e, struct type *t)
+{
+    struct node *c = mknode(N_CAST, unqual(t));
+    c->a = decay(e);
+    return c;
+}
+
 /* ==== 参照 ==== */
 
 /* 式 r を参照の型 lt に束縛し，指す先への番地を返す。左辺値でないか，型の
@@ -72,10 +124,29 @@ static struct node *bind_ref(struct node *r, struct type *lt)
 {
     struct type *t = lt->base;
     struct sym *tmp;
+    i64 off;
+    if (r->op == N_OVL)
+        r = pick_overload(r, t);
+    if (isclassy(t) && isclassy(r->ty) && derives(r->ty, t, &off)) {
+        if (!is_lvalue(r) && !(t->qual & Q_CONST))
+            perr("const でない参照を，左辺値でない式に束縛した");
+        return conv(mkaddr(subobject(r, t, off)), ptrto(t));
+    }
     if (is_lvalue(r) && sametype(r->ty, t, 1) && !(r->op == N_MEMBER && r->mem->bw >= 0))
         return conv(mkaddr(r), ptrto(t));
+    if (t->kind == TY_FUNC && r->ty->kind == TY_FUNC)
+        return conv(mkaddr(r), ptrto(t));
+    if (isclassy(r->ty)) {
+        /* 左辺値参照を返す変換関数は，そのまま束縛できる */
+        int rank;
+        struct sym *c = find_conversion(r->ty, t, &rank);
+        if (c && c->ty->base->kind == TY_REF && sametype(c->ty->base->base, t, 1))
+            return conv(mkaddr(call_conversion(r, c)), ptrto(t));
+    }
     if (!(t->qual & Q_CONST))
         perr("const でない参照を，左辺値でないか型の違う式に束縛した");
+    if (isclassy(t))
+        return conv(mkaddr(assign_conv(r, unqual(t))), ptrto(t));
     tmp = newtemp(t);
     return mkcomma(mkassign(mkvar(tmp), assign_conv(r, unqual(t))),
                    conv(mkaddr(mkvar(tmp)), ptrto(t)));
@@ -103,10 +174,22 @@ static struct node *mkfuncname(struct sym *s, int isqualified)
 {
     struct sym *a = next_overload(s, 0);
     struct node *n;
+    if (ispunct_('('))
+        return mkcallee(s->name, s, isqualified);
     if (a && !next_overload(s, a))
         return mkvar(real_sym(a));
     n = mknode(N_OVL, &ty_void);
     n->sym = s;
+    n->val2 = isqualified;
+    return n;
+}
+
+/* 呼出しの頭に現れた名前。引数依存の探索のために，1 つでも N_OVL にする */
+static struct node *mkcallee(struct name *nm, struct sym *s, int isqualified)
+{
+    struct node *n = mknode(N_OVL, &ty_void);
+    n->sym = s;
+    n->lname = nm;
     n->val2 = isqualified;
     return n;
 }
@@ -116,6 +199,11 @@ static struct node *pick_overload(struct node *n, struct type *lt)
 {
     struct sym *s;
     struct type *t = lt->kind == TY_PTR || lt->kind == TY_REF ? lt->base : lt;
+    if (!n->sym)
+        error_tok(tok(), "宣言されていない名前", n->lname->s);
+    s = next_overload(n->sym, 0);
+    if (s && !next_overload(n->sym, s))
+        return mkvar(real_sym(s));      /* 1 つしか無い */
     for (s = next_overload(n->sym, 0); s; s = next_overload(n->sym, s))
         if (sametype(s->ty, t, 1))
             return mkvar(real_sym(s));
@@ -128,12 +216,19 @@ static struct node *pick_overload(struct node *n, struct type *lt)
 #define ICS_EXACT 0
 #define ICS_QUAL 1
 #define ICS_PROMO 4
-#define ICS_CONV 8
-#define ICS_ELLIPSIS 64
+#define ICS_CONV 8              /* + 派生の深さ (20 まで) */
+#define ICS_VOIDPTR 30
+#define ICS_PTRBOOL 31
+#define ICS_USER 40             /* 利用者定義の変換 */
+#define ICS_ELLIPSIS 100
+
+static int userconv;            /* 利用者定義の変換の中 (2 度は使わない) */
+static int noexplicit;          /* explicit の構築子を候補にしない */
 
 static int ics(struct node *a, struct type *t)
 {
     struct type *f = a->ty;
+    int k, rank;
     if (a->op == N_OVL) {
         struct sym *s;
         struct type *b = t->kind == TY_PTR || t->kind == TY_REF ? t->base : t;
@@ -144,8 +239,23 @@ static int ics(struct node *a, struct type *t)
     }
     if (t->kind == TY_REF) {
         struct type *b = t->base;
-        if (is_lvalue(a) && sametype(f, b, 1) && (f->qual & ~b->qual) == 0)
+        int lv = is_lvalue(a);
+        if (!lv && !(b->qual & Q_CONST)) {
+            struct sym *c = isclassy(f) && !userconv ? find_conversion(f, b, &rank) : 0;
+            return c && c->ty->base->kind == TY_REF ? ICS_USER : -1;
+        }
+        if (isclassy(b) && isclassy(f) && (k = derive_depth(f, b)) >= 0) {
+            if (f->qual & ~b->qual)
+                return -1;
+            return k ? ICS_CONV + k : f->qual == b->qual ? ICS_EXACT : ICS_QUAL;
+        }
+        if (lv && sametype(f, b, 1)) {
+            if (f->qual & ~b->qual)
+                return -1;
             return f->qual == b->qual ? ICS_EXACT : ICS_QUAL;
+        }
+        if (b->kind == TY_FUNC && f->kind == TY_FUNC)
+            return sametype(f, b, 1) ? ICS_EXACT : -1;
         if (!(b->qual & Q_CONST))
             return -1;
         return ics(a, unqual(b));
@@ -154,10 +264,27 @@ static int ics(struct node *a, struct type *t)
         f = ptrto(f->base);
     else if (f->kind == TY_FUNC)
         f = ptrto(f);
+    if (isclassy(t)) {
+        if (isclassy(f)) {
+            k = derive_depth(f, t);
+            if (k >= 0)
+                return k ? ICS_CONV + k : ICS_EXACT;
+        }
+        if (userconv)
+            return -1;
+        if (converting_ctor(a, t) >= 0)
+            return ICS_USER;
+        if (isclassy(f) && find_conversion(f, t, &rank))
+            return ICS_USER;
+        return -1;
+    }
+    if (isclassy(f)) {
+        if (userconv || !find_conversion(f, t, &rank))
+            return -1;
+        return ICS_USER + rank;
+    }
     if (sametype(f, t, 1))
         return ICS_EXACT;
-    if (isclassy(f) || isclassy(t))
-        return -1;
     if (isarith(f) && t->kind == TY_ENUM)
         return -1;
     if (isarith(f) && isarith(t)) {
@@ -168,7 +295,7 @@ static int ics(struct node *a, struct type *t)
         return ICS_CONV;
     }
     if (t->kind == TY_BOOL)
-        return isptr(f) ? ICS_CONV + 1 : -1;    /* ポインタから bool は最も悪い */
+        return isptr(f) ? ICS_PTRBOOL : -1;
     if (isptr(t)) {
         if (isint(f))
             return is_nullptr(a) ? ICS_CONV : -1;
@@ -176,20 +303,33 @@ static int ics(struct node *a, struct type *t)
             return -1;
         if (sametype(f->base, t->base, 1))
             return (f->base->qual & ~t->base->qual) == 0 ? ICS_QUAL : -1;
+        if (f->base->qual & ~t->base->qual)
+            return -1;
+        if (isclassy(f->base) && isclassy(t->base)
+            && (k = derive_depth(f->base, t->base)) >= 0)
+            return ICS_CONV + k;
         if (t->base->kind == TY_VOID && f->base->kind != TY_FUNC)
-            return (f->base->qual & ~t->base->qual) == 0 ? ICS_CONV : -1;
+            return ICS_VOIDPTR;
+        /* T ** から T *const * など，2 段めの修飾を足す変換 */
+        if (isptr(f->base) && isptr(t->base) && sametype(f->base->base, t->base->base, 1)
+            && (t->base->qual & Q_CONST)
+            && (f->base->base->qual & ~t->base->base->qual) == 0)
+            return ICS_QUAL;
         return -1;
     }
     return -1;
 }
 
 #define MAXARG 64
+#define MAXCAND 256
 
 /* 候補 s を n 個の実引数で呼ぶ時の変換の列を r に入れる。呼べなければ 0 */
 static int viable(struct sym *s, struct node **av, int n, int *r)
 {
     struct param *p = s->ty->params;
     int i;
+    if (noexplicit && s->isexplicit)
+        return 0;
     for (i = 0; i < n; i++) {
         if (!p) {
             if (!s->ty->variadic)
@@ -205,6 +345,16 @@ static int viable(struct sym *s, struct node **av, int n, int *r)
     return !p || p->def;
 }
 
+/* 暗黙の仮引数 (this) にオブジェクト obj を渡す時の変換の悪さ */
+static int ics_object(struct sym *s, struct node *obj)
+{
+    if (s->isstaticmem || s->isctor || !obj)
+        return ICS_EXACT;
+    if (obj->ty->qual & ~s->ty->memq)
+        return -1;
+    return obj->ty->qual == s->ty->memq ? ICS_EXACT : ICS_QUAL;
+}
+
 /* 変換の列 a が b より良いか: どれも悪くなく，1 つは良い */
 static int better(const int *a, const int *b, int n)
 {
@@ -218,33 +368,94 @@ static int better(const int *a, const int *b, int n)
     return win;
 }
 
-/* 多重定義の解決 (C++98 13.3) */
-static struct sym *resolve(struct node *f, struct node **av, int n)
+struct cands {
+    struct sym *s[MAXCAND];
+    int n;
+};
+
+static void add_cands(struct cands *c, struct sym *first)
 {
-    struct sym *s, *best = 0;
-    int r[MAXARG], br[MAXARG], tie = 0;
-    for (s = next_overload(f->sym, 0); s; s = next_overload(f->sym, s)) {
-        if (best && real_sym(s) == real_sym(best))
-            continue;           /* using で同じものが 2 度見えた */
-        if (!viable(real_sym(s), av, n, r))
+    struct sym *s;
+    int i;
+    for (s = next_overload(first, 0); s; s = next_overload(first, s)) {
+        struct sym *t = real_sym(s);
+        for (i = 0; i < c->n && c->s[i] != t; i++)
+            ;
+        if (i < c->n)
+            continue;           /* using や引数依存の探索で 2 度見えた */
+        if (c->n >= MAXCAND)
+            perr("多重定義の候補が多すぎる");
+        c->s[c->n++] = t;
+    }
+}
+
+/* 引数依存の名前探索 (C++98 3.4.2): 実引数の型のクラスと列挙が宣言された
+ * 名前空間を見る */
+static void adl_type(struct cands *c, struct name *n, struct type *t, int depth)
+{
+    struct scope *sc;
+    struct sym *s;
+    struct base *b;
+    while (t->kind == TY_PTR || t->kind == TY_REF || t->kind == TY_ARRAY)
+        t = t->base;
+    if (!(isclassy(t) || t->kind == TY_ENUM) || depth > 16)
+        return;
+    for (sc = t->sd->in; sc && sc->kind != SCP_NS; sc = sc->up)
+        ;
+    s = sc ? lookup_in(sc, n, 0) : 0;
+    if (s && s->kind == SY_FUNC)
+        add_cands(c, s);
+    if (isclassy(t))
+        for (b = t->sd->bases; b; b = b->next)
+            adl_type(c, n, b->ty, depth + 1);
+}
+
+static struct sym *pick_best(struct cands *c, struct node *obj, struct node **av, int n,
+                             struct name *nm)
+{
+    struct sym *best = 0;
+    int r[MAXARG + 1], br[MAXARG + 1], i, tie = 0;
+    memset(br, 0, sizeof br);
+    for (i = 0; i < c->n; i++) {
+        struct sym *s = c->s[i];
+        if (!viable(s, av, n, r + 1) || (r[0] = ics_object(s, obj)) < 0)
             continue;
-        if (!best || better(r, br, n)) {
+        if (!best || better(r, br, n + 1)) {
             best = s;
             memcpy(br, r, sizeof r);
             tie = 0;
-        } else if (!better(br, r, n))
+        } else if (!better(br, r, n + 1))
             tie = 1;
     }
-    if (!best)
-        error_tok(tok(), "呼べる関数が無い", f->sym->name->s);
-    if (tie) {
-        /* 途中で並んだものより後の候補が良いことがあるので，最良を確かめる */
-        for (s = next_overload(f->sym, 0); s; s = next_overload(f->sym, s))
-            if (real_sym(s) != real_sym(best) && viable(real_sym(s), av, n, r)
-                && !better(br, r, n))
-                error_tok(tok(), "多重定義の解決があいまい", f->sym->name->s);
+    if (!best || !tie)
+        return best;
+    /* 途中で並んだものより後の候補が良いことがあるので，最良を確かめる */
+    for (i = 0; i < c->n; i++) {
+        struct sym *s = c->s[i];
+        if (s != best && viable(s, av, n, r + 1) && (r[0] = ics_object(s, obj)) >= 0
+            && !better(br, r, n + 1))
+            error_tok(tok(), "多重定義の解決があいまい", nm->s);
     }
-    return real_sym(best);
+    return best;
+}
+
+/* 多重定義の解決 (C++98 13.3)。f は N_OVL */
+static struct sym *resolve(struct node *f, struct node **av, int n)
+{
+    struct cands *c = xmalloc(sizeof(struct cands));
+    struct name *nm = f->sym ? f->sym->name : f->lname;
+    struct sym *best;
+    int i;
+    if (f->sym)
+        add_cands(c, f->sym);
+    if (!f->val && !f->val2)
+        for (i = 0; i < n; i++)
+            adl_type(c, nm, av[i]->ty, 0);
+    best = pick_best(c, f->val ? f->a : 0, av, n, nm);
+    if (!best)
+        error_tok(tok(), c->n ? "呼べる関数が無い" : "宣言されていない関数", nm->s);
+    free(c);
+    return best;
 }
 
 /* 関数 f (関数か関数へのポインタの式) を実引数の列で呼ぶ */
@@ -263,7 +474,17 @@ static struct node *build_call(struct node *f, struct node **av, int n)
     for (i = 0; i < n; i++) {
         struct node *a = av[i], *w;
         if (p) {
-            a = assign_conv(a, p->ty);
+            if (nontrivial(p->ty)) {
+                /* 呼ぶ側が写しを作り，その番地を渡す */
+                a = mkaddr(make_object(p->ty, &a, 1));
+            } else {
+                a = assign_conv(a, p->ty);
+                if (isclassy(p->ty) && isclassy(a->ty) && a->ty->sd != p->ty->sd) {
+                    i64 off;
+                    derives(a->ty, p->ty, &off);
+                    a = subobject(a, unqual(p->ty), off);
+                }
+            }
             p = p->next;
         } else {
             if (!ft->variadic)
@@ -298,26 +519,175 @@ static struct node *build_call(struct node *f, struct node **av, int n)
         c->ty = ptrto(ft->base->base);
         return mkderef(c);
     }
+    if (nontrivial(ft->base))
+        return mkobj(ft->base, c, 0);
     return c;
 }
 
-/* ( の後の実引数を読んで呼ぶ */
+/* メンバ関数 s (式 f) を，this と実引数で呼ぶ */
+static struct node *build_method_call(struct node *f, struct sym *s, struct node *self,
+                                      struct node **av, int n)
+{
+    struct node *v[MAXARG + 1];
+    int i;
+    v[0] = conv(self, s->fty->params->ty);
+    for (i = 0; i < n; i++)
+        v[i + 1] = av[i];
+    return build_call(f, v, n + 1);
+}
+
+/* 解決した関数 s を，N_OVL f の持つオブジェクトで呼ぶ */
+static struct node *call_member(struct node *f, struct sym *s, struct node **av, int n)
+{
+    struct node *obj = f->a;
+    i64 off = 0;
+    if (s->isstaticmem)
+        return build_call(mkvar(s), av, n);
+    if (!obj)
+        error_tok(tok(), "オブジェクトの無いメンバ関数の呼出し", s->name->s);
+    derives(obj->ty, s->cls, &off);
+    obj = subobject(obj, s->cls, off);
+    return build_method_call(s->isvirt && !f->val2 ? virtual_fn(obj, s) : method_ref(s), s,
+                             mkaddr(obj), av, n);
+}
+
+/* ==== 演算子の多重定義 ==== */
+
+/* 演算子 op を利用者定義の関数で計算する。当たるものが無ければ 0。
+ * 単項なら b は 0。av2 は () の実引数 (n2 個) */
+static struct node *try_operator(const char *op, struct node *a, struct node *b)
+{
+    char nb[32];
+    struct name *n;
+    struct cands *mc, *fc;
+    struct sym *s, *ms = 0, *fs = 0;
+    struct node *av[2], *f;
+    struct type *in;
+    i64 off;
+    int na = b ? 2 : 1;
+    if (a->op == N_OVL || (b && b->op == N_OVL && !isclassy(a->ty)))
+        return 0;
+    if (!(isclassy(a->ty) || a->ty->kind == TY_ENUM
+          || (b && (isclassy(b->ty) || b->ty->kind == TY_ENUM))))
+        return 0;
+    sprintf(nb, "operator%s", op);
+    n = intern(nb, (long)strlen(nb));
+    if (!n->decls)
+        return 0;
+    av[0] = a;
+    av[1] = b;
+    mc = xmalloc(sizeof(struct cands));
+    fc = xmalloc(sizeof(struct cands));
+    if (isclassy(a->ty) && a->ty->sd->complete) {
+        s = lookup_class(a->ty, n, &off, &in);
+        if (s && s->kind == SY_FUNC) {
+            add_cands(mc, s);
+            ms = pick_best(mc, a, av + 1, na - 1, n);
+        }
+    }
+    {
+        struct scope *sc;
+        for (sc = curscope; sc; sc = sc->up)
+            if (sc->kind == SCP_NS) {
+                s = lookup_ns(sc, n, 0);
+                if (s && s->kind == SY_FUNC) {
+                    add_cands(fc, s);
+                    break;
+                }
+            }
+    }
+    adl_type(fc, n, a->ty, 0);
+    if (b)
+        adl_type(fc, n, b->ty, 0);
+    fs = pick_best(fc, 0, av, na, n);
+    free(mc);
+    free(fc);
+    if (ms && fs) {
+        /* 両方が使える: 変換の列を比べる */
+        int mr[3], fr[3];
+        viable(ms, av + 1, na - 1, mr + 1);
+        mr[0] = ics_object(ms, a);
+        viable(fs, av, na, fr);
+        if (better(fr, mr, na))
+            ms = 0;
+        else if (!better(mr, fr, na))
+            error_tok(tok(), "演算子の解決があいまい", nb);
+    }
+    if (ms) {
+        f = mknode(N_OVL, &ty_void);
+        derives(a->ty, ms->cls, &off);
+        f->a = subobject(a, ms->cls, off);
+        f->sym = ms;
+        return call_member(f, ms, av + 1, na - 1);
+    }
+    if (fs)
+        return build_call(mkvar(fs), av, na);
+    return 0;
+}
+
+static const char *opname(int op)
+{
+    switch (op) {
+    case N_ADD: return "+";
+    case N_SUB: return "-";
+    case N_MUL: return "*";
+    case N_DIV: return "/";
+    case N_MOD: return "%";
+    case N_SHL: return "<<";
+    case N_SHR: return ">>";
+    case N_AND: return "&";
+    case N_OR: return "|";
+    case N_XOR: return "^";
+    case N_EQ: return "==";
+    case N_NE: return "!=";
+    case N_LT: return "<";
+    case N_LE: return "<=";
+    case N_GT: return ">";
+    case N_GE: return ">=";
+    case N_LAND: return "&&";
+    case N_LOR: return "||";
+    }
+    return "?";
+}
+
+/* ( の後の実引数を読む */
+static int read_args(struct node **av)
+{
+    int n = 0;
+    if (accept_p(')'))
+        return 0;
+    for (;;) {
+        if (n >= MAXARG)
+            perr("実引数が多すぎる");
+        av[n++] = assign_expr();
+        if (!accept_p(','))
+            break;
+    }
+    expect_p(')');
+    return n;
+}
+
 static struct node *cxx_call(struct node *f)
 {
-    struct node *av[MAXARG];
-    int n = 0;
-    if (!accept_p(')')) {
-        for (;;) {
-            if (n >= MAXARG)
-                perr("実引数が多すぎる");
-            av[n++] = assign_expr();
-            if (!accept_p(','))
-                break;
-        }
-        expect_p(')');
+    struct node *av[MAXARG], *o;
+    struct sym *s;
+    int n = read_args(av);
+    if (f->op != N_OVL && isclassy(f->ty)) {
+        /* 関数呼出しの演算子 */
+        i64 off;
+        struct type *in;
+        s = lookup_class(f->ty, intern("operator()", 10), &off, &in);
+        if (!s)
+            perr("operator() を持たないオブジェクトを呼んだ");
+        f = member_of(f, s, in, off, 0);
     }
-    if (f->op == N_OVL)
-        f = mkvar(resolve(f, av, n));
+    if (f->op == N_OVL) {
+        s = resolve(f, av, n);
+        if (f->val)
+            return call_member(f, s, av, n);
+        o = mkvar(s);
+        return build_call(o, av, n);
+    }
     return build_call(f, av, n);
 }
 
@@ -331,16 +701,43 @@ static struct node *explicit_cast(struct node *e, struct type *t)
         e = pick_overload(e, t);
     if (t->kind == TY_REF) {
         /* 左辺値の読み替え。番地の型を替えて指す */
+        i64 off;
         if (!is_lvalue(e))
             return mkderef(bind_ref(e, t));
+        if (isclassy(t->base) && isclassy(e->ty) && t->base->sd->complete
+            && e->ty->sd->complete && t->base->sd != e->ty->sd) {
+            if (derives(e->ty, t->base, &off))
+                return subobject(e, t->base, off);
+            if (derives(t->base, e->ty, &off))
+                return mkderef(adjust_ptr(mkaddr(e), ptrto(t->base), -off));
+        }
         c = mknode(N_CAST, ptrto(t->base));
         c->a = mkaddr(e);
         return mkderef(c);
     }
     if (isclassy(t)) {
-        if (sametype(e->ty, t, 1))
+        if (sametype(e->ty, t, 1) && !nontrivial(t))
             return e;
-        perr("クラスへのキャストは扱わない");
+        return make_object(t, &e, 1);
+    }
+    if (t->kind != TY_VOID && isclassy(e->ty)) {
+        int rank;
+        struct sym *cf = find_conversion(e->ty, t, &rank);
+        if (!cf)
+            perr("クラスからの変換が無い");
+        e = call_conversion(e, cf);
+    }
+    if (isptr(t) && isclassy(t->base) && t->base->sd->complete) {
+        /* クラスの階層の上下へのポインタの変換は，番地を動かす */
+        i64 off;
+        e = decay(e);
+        if (isptr(e->ty) && isclassy(e->ty->base) && e->ty->base->sd->complete
+            && e->ty->base->sd != t->base->sd) {
+            if (derives(e->ty->base, t->base, &off))
+                return adjust_ptr(e, t, off);
+            if (derives(t->base, e->ty->base, &off))
+                return adjust_ptr(e, t, -off);
+        }
     }
     e = decay(e);
     if (t->kind != TY_VOID && !isscalar(e->ty))
@@ -356,10 +753,12 @@ static struct node *explicit_cast(struct node *e, struct type *t)
 /* T ( の後: 関数形式のキャスト */
 static struct node *functional_cast(struct type *t)
 {
-    struct node *e;
+    struct node *e, *av[MAXARG];
+    if (isclassy(t)) {
+        int n = read_args(av);
+        return make_object(t, av, n);
+    }
     if (accept_p(')')) {
-        if (isclassy(t))
-            perr("クラスの一時オブジェクトは扱わない");
         if (t->kind == TY_VOID)
             return explicit_cast(mknum(0, &ty_int), t);
         return conv(mknum(0, &ty_int), t);
@@ -403,12 +802,18 @@ static struct node *cxx_primary(void)
         case K_OPERATOR:
             n = operator_name();
             s = lookup(n, 0);
+            if (s && s->sc->kind == SCP_CLASS)
+                return implicit_member(s, 0);
             if (!s)
-                error_tok(t, "宣言されていない演算子の関数", n->s);
+                return mkcallee(n, 0, 0);
             return mkfuncname(s, 0);
-        case K_THIS:
-            perr("メンバ関数の外の this");
-            break;
+        case K_THIS: {
+            struct node *o = this_object();
+            if (!o)
+                perr("メンバ関数の外の this");
+            advance();
+            return conv(mkaddr(o), ptrto(o->ty));
+        }
         }
         if (is_typename(t)) {
             /* int (x) や unsigned (x) など，組込みの型の名前によるキャスト */
@@ -421,6 +826,19 @@ static struct node *cxx_primary(void)
     if (t->kind != T_IDENT && !(t->kind == T_PUNCT && t->punct == P_SCOPE))
         return 0;
     s = qualified(tp, &end, &n, &in);
+    if (!s && !n && in && toks[end].kind == T_KW && toks[end].id->kw == K_OPERATOR) {
+        /* A::operator= (...) */
+        while (tp < end)
+            advance();
+        n = operator_name();
+        s = lookup_ns(in, n, 0);
+        end = tp;
+    }
+    if (!s && !in && n && !n->gsym && strncmp(n->s, "__builtin_", 10) != 0
+        && toks[end].kind == T_PUNCT && toks[end].punct == '(') {
+        advance();              /* 引数依存の探索だけで見つかるかもしれない */
+        return mkcallee(n, 0, 0);
+    }
     if (!s) {
         if (in)
             error_tok(t, "有効範囲に無い名前", n ? n->s : 0);
@@ -436,6 +854,8 @@ static struct node *cxx_primary(void)
         advance();
         return functional_cast(s->ty);
     }
+    if (s->sc && s->sc->kind == SCP_CLASS)
+        return implicit_member(s, in != 0);
     if (s->kind == SY_FUNC)
         return mkfuncname(s, in != 0);
     s = real_sym(s);
@@ -474,15 +894,18 @@ static struct node *cond_decl_stmt(struct node *s, int kw)
     } else
         c = expr();
     expect_p(')');
-    c = decay(c);
+    c = full_expr(decay(to_scalar(c)));
     if (!isscalar(c->ty))
         perr("条件がスカラーでない");
     s->a = c;
-    if (kw == K_WHILE)
+    if (kw == K_WHILE) {
         loopdepth++;
-    s->b = stmt();
-    if (kw == K_WHILE)
+        s->b = loop_body();
         loopdepth--;
+    } else
+        s->b = stmt();
+    if (kw == K_WHILE)
+        ;
     else if (accept_kw(K_ELSE))
         s->c = stmt();
     pop_scope();
