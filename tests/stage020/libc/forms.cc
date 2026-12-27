@@ -101,6 +101,15 @@ struct seg { int a, b; seg (int x, int y) : a (x), b (y) {} };
 struct segpair { seg x, y; segpair (const seg &p, const seg &q) : x (p), y (q) {} };
 struct printer { int n; printer () : n (4) {} };
 
+/* メンバ関数の中の extern 宣言は，囲む名前空間の関数を指す */
+template <typename T> struct marker { static int go (T &x) { extern int tag (T &); return tag (x); } };
+int tag (int &x) { return x + 7; }
+
+/* 実引数の決まったクラスのメンバテンプレートの，クラスの外の定義 */
+template <typename T> struct traits;
+template <> struct traits<int> { template <typename A, typename B> static int both (const A &, const B &); };
+template <typename A, typename B> int traits<int>::both (const A &a, const B &b) { return a * 10 + (int) b; }
+
 static int inc (int x) { return x + 1; }
 static int dec (int x) { return x - 1; }
 static int apply (int (*f) (int), int x) { return f (x); }
@@ -176,6 +185,10 @@ int main ()
     (up ? x : y) = 9;
     ++(x = 5);
     printf ("cond %d %d %d %d\n", f (5), apply (!up ? inc : dec, 5), x, y);
+  }
+  {
+    int x = 5;
+    printf ("member %d %d\n", marker<int>::go (x), traits<int>::both (4, 2L));
   }
   printf ("label %d %d %d\n", labels (0), labels (1), labels (3));
   if (not (lang_mask bitand 2) and (lang_mask not_eq 1 or false))

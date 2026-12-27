@@ -1662,6 +1662,7 @@ static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *c
     struct name *n;
     struct tmpl *t = 0;
     long chain, paren, end;
+    int i;
     curscope = d->psc;
     d->pos = tp;
     paren = scan_decl(d, &chain, cls);
@@ -1688,6 +1689,17 @@ static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *c
             h1->npat = parse_targs(end, &e2, a);
             patmode--;
             curscope = save;
+            for (i = 0; i < h1->npat && !targ_dep(&a[i]); i++)
+                ;
+            if (!h2 && i == h1->npat) {
+                /* 実引数の決まったクラスのメンバテンプレート */
+                x = template_id(x->tmpl, 0, end, &e2);
+                if (!iscomplete(x->ty))
+                    error_tok(&toks[chain], "不完全なクラスのメンバの定義", toks[chain].id->s);
+                sc = x->ty->sd->sc;
+                h1->npat = 0;
+                goto found;
+            }
             h1->pat = copy_targs(a, h1->npat);
             h1->mname = n;
             h1->inner = h2;
