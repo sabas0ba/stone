@@ -345,8 +345,22 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         report $r "$(tail -1 "$out/self.log") (stone の OS の上の ncc2 と nas2 で訳した .o)"
         sh tools/gen20.sh self-link > "$out/self-link.log" 2>&1
         report $? "self-link: stone の OS の上で結合した cc1 が，host 版の道具のものと一致する"
+        sh tools/gen20.sh boot > "$out/boot.log" 2>&1
+        r=$?
+        tail -2 "$out/boot.log" | sed 's/^/   /'
+        report $r "boot: cc1 と cc1plus を GCC 7.5.0 自身で訳し，nas2 と nld2 で組む"
+        for p in cc1 cc1plus; do
+            sh tools/gen20.sh $p.gcc -O2 > "$out/$p.gcc.log" 2>&1
+            r=$?
+            sed 's/^/   /' "$out/$p.gcc.log"
+            report $r "boot: GCC で訳した $p を stone の OS で走らせた出力が，ホストの g++ で組んだものと一致する"
+        done
+        for u in vec cfg recog; do cp "tmp/gen20/obj/gcc_$u.i" "$out/$u.ii"; done
+        sh tools/gen20.sh cc1plus.gcc "-O2 -march=rv32ima -w -fno-exceptions -fno-rtti -fpermissive" \
+            "$out/vec.ii" "$out/cfg.ii" "$out/recog.ii" > "$out/units.gcc.log" 2>&1
+        report $? "boot: GCC の単位 vec・cfg・recog の .s も一致する"
     else
-        echo "skip cc1 を stone の OS の上で組む節 (1 時間ほどかかる。STONE_GEN20_SELF=1 で走る)"
+        echo "skip cc1 を stone の OS の上で組む節と GCC の自己訳 (1 時間半ほどかかる。STONE_GEN20_SELF=1 で走る)"
     fi
 else
     echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
