@@ -1,0 +1,147 @@
+#!/bin/bash
+# Stage 20 の検査。設計は docs/stage020-cxx.md。
+#
+# G0 の 1: ncc2 (ncc1 の新しい世代) の C と浮動小数点を見る。
+#
+#   1. sf1.h と sfdec1.h がホストの FPU・strtod とビット単位で一致すること
+#   2. cc15at で組んだ ncc2 が stone の OS (kernel32) の上で走り，libsf1 と
+#      試験の C を訳せること
+#   3. 組んだものが QEMU の上でホストの gcc と同じ出力を出すこと
+#      (tests/stage020/c と，C を壊していないことの確かめに tests/stage018/c)
+#   4. 扱わない形 (long double など) を止めること
+#   5. ホストの cc で組んだ ncc2 と同じ .s を出すこと
+#   6. Linux 5.4 の C の単位で，.s が ncc1 と変わらないこと
+#
+# 6 は Linux の単位 (tools/linux19.sh pre) が要るので，無ければ飛ばし，
+# 飛ばしたことを出す。
+set -u
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$repo_root"
+. tests/lib.sh
+out=tmp/s20t
+rm -rf "$out"
+mkdir -p "$out"
+
+ensure_build stage020
+
+hostcc=
+command -v "${HOSTCC:-gcc}" > /dev/null 2>&1 && hostcc=1
+
+section "浮動小数点の算法 (docs/stage020-cxx.md 2 章)"
+
+if [ -n "$hostcc" ]; then
+    sh tools/ncc20.sh sf 200000 > "$out/sf.log" 2>&1
+    r=$?
+    sed 's/^/   /' "$out/sf.log"
+    report $r "sf: 四則・比較・変換・数の読みがホストの FPU と strtod に一致する"
+else
+    echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
+fi
+
+section "ncc2: stone の OS の上で C を訳して組む"
+
+[ "$(od -An -c -N 4 tmp/build/ncc2 | tr -d ' ')" = '177ELF' ]
+report $? "build: ncc2 が OS の実行形式 (ELF) として組まれている"
+
+cc="$out/cc"
+mkdir -p "$cc/root"
+cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas1 tmp/build/nld1 "$cc/root/"
+cp tests/stage018/rt/start.s tests/stage018/rt/libc.c "$cc/root/"
+cp stage020/libsf1.c stage020/sf1.h "$cc/root/"
+ctests=""
+for f in tests/stage020/c/*.c tests/stage018/c/*.c; do
+    ctests="$ctests $(basename "$f" .c)"
+    cp "$f" "$cc/root/"
+done
+cp tests/stage018/c/abi.s "$cc/root/abi_asm.s"
+# 止めるべき入力
+printf 'long double x = 1.0L;\n' > "$cc/root/bad_ld.c"
+printf 'long double f(long double a) { return a; }\n' > "$cc/root/bad_ldarg.c"
+printf 'int f(double a) { return a %% 2; }\n' > "$cc/root/bad_mod.c"
+printf 'char *f(double a) { return (char *)a; }\n' > "$cc/root/bad_ptr.c"
+printf 'double x = 1.5q;\n' > "$cc/root/bad_suffix.c"
+bads="bad_ld bad_ldarg bad_mod bad_ptr bad_suffix"
+{
+    echo 'nas1 -o start.o start.s'
+    echo 'ncc2 -o libc.s libc.c'
+    echo 'nas1 -o libc.o libc.s'
+    echo 'npp1 -E -undef -nostdinc -x c -o libsf1.i libsf1.c'
+    echo 'ncc2 -o libsf1.s libsf1.i'
+    echo 'echo "rc libsf1 $?"'
+    echo 'nas1 -o libsf1.o libsf1.s'
+    echo 'nas1 -o abi_asm.o abi_asm.s'
+    for b in $ctests; do
+        extra=""
+        [ "$b" = abi ] && extra=" abi_asm.o"
+        echo "ncc2 -o $b.s $b.c"
+        echo "echo \"rc $b.ncc \$?\""
+        echo "nas1 -o $b.o $b.s"
+        echo "nld1 -o $b.elf start.o libc.o libsf1.o $b.o$extra"
+        echo "echo \"rc $b.link \$?\""
+    done
+    for b in $bads; do
+        echo "ncc2 -o $b.s $b.c"
+        echo "echo \"rc $b \$?\""
+    done
+} > "$cc/root/go.sh"
+OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$cc/root" "$cc/out"
+grep -q '^rc libsf1 0$' "$cc/out.console"
+report $? "ncc2: 浮動小数点の実行時 libsf1.c を訳す"
+for b in $ctests; do
+    grep -q "^rc $b.ncc 0\$" "$cc/out.console" && grep -q "^rc $b.link 0\$" "$cc/out.console"
+    report $? "compile: $b.c を訳して組む"
+done
+
+section "ncc2: 素の実行環境で走り，ホストの gcc と同じ出力を出す"
+
+for b in $ctests; do
+    want=tests/stage020/c/$b.expect
+    [ -f "$want" ] || want=tests/stage018/c/$b.expect
+    rc=0
+    sh tools/env.sh qemu "$cc/out/$b.elf" < /dev/null > "$out/c-$b.out" 2>&1 || rc=$?
+    echo "rc $rc" >> "$out/c-$b.out"
+    diff -u "$want" "$out/c-$b.out" > "$out/c-$b.diff"
+    r=$?
+    [ $r -eq 0 ] || head -20 "$out/c-$b.diff"
+    report $r "run: $b"
+done
+
+section "ncc2: 扱わない形を止める"
+
+for b in $bads; do
+    grep -q "^rc $b [1-9]" "$cc/out.console"
+    report $? "bad: $b.c を誤りとして止める"
+done
+
+section "ncc2: ホストの cc で組んだものと同じ .s を出す"
+
+if [ -n "$hostcc" ]; then
+    sh tools/ncc20.sh host > "$out/host.log" 2>&1
+    report $? "host: ホストの cc で -Werror のまま組める"
+    for b in libc libsf1 $ctests; do
+        src="$cc/root/$b.c"
+        [ "$b" = libsf1 ] && src="$cc/out/libsf1.i"
+        tmp/ncc2/host/ncc2 -o "$out/host-$b.s" "$src" 2> /dev/null \
+            && cmp -s "$out/host-$b.s" "$cc/out/$b.s"
+        report $? "same: $b.s"
+    done
+else
+    echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
+fi
+
+section "ncc2: C の出力を ncc1 から変えていない (Linux 5.4 の C の単位)"
+
+if [ -n "$hostcc" ] && [ -d tmp/linux19/kblog-stone/out ]; then
+    find tmp/linux19/kblog-stone/out -name '*.i' \
+        | xargs -P "$(nproc)" -n 8 sh tools/ncc20.sh same > "$out/same.log" 2>&1
+    grep '^DIFF' "$out/same.log" | head -5
+    n=$(grep -c '^same' "$out/same.log")
+    echo "   同じ $n 単位"
+    [ "$n" -gt 0 ] && ! grep -q '^DIFF' "$out/same.log"
+    report $? "same: .s が ncc1 とバイト単位で一致する"
+else
+    echo "skip Linux の C の単位が無い (sh tools/fetch.sh linux54，sh tools/kbuildlog.sh run，sh tools/linux19.sh pre)。**この節は検査していない**"
+fi
+
+summary
