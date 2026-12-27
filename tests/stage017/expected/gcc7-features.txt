@@ -1,0 +1,147 @@
+# source=gcc-7.5.0 target=riscv32-unknown-elf languages=c,c++ (tools/gcc7.sh)
+# host=g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+# reader=Ubuntu clang version 18.1.3 (1ubuntu1) -std=gnu++98
+# places = 違う場所の数 (file:line:col)。cc1 / gen / tools / cxx = その形を読む単位の数
+# feature	places	cc1	gen	tools	cxx
+(units)	-	455	59	55	461
+builtin __builtin_alloca	1	92	18	12	101
+builtin __builtin_clzl	2	433	43	41	445
+builtin __builtin_clzll	1	0	0	1	0
+builtin __builtin_constant_p	59	429	21	36	441
+builtin __builtin_ctzl	4	433	43	41	445
+builtin __builtin_expect	48	433	25	39	445
+builtin __builtin_ffsl	1	433	43	41	445
+builtin __builtin_memcpy	19	76	0	6	80
+builtin __builtin_popcount	1	0	0	1	0
+builtin __builtin_popcountl	4	433	43	41	445
+class.access-specifier	640	442	45	47	454
+class.anonymous-member	2	1	0	0	1
+class.base	608	442	44	47	454
+class.base-init	392	430	29	37	442
+class.const-function	418	442	43	47	454
+class.constructor	641	442	45	47	454
+class.conversion-function	9	429	30	36	441
+class.copy-constructor	9	429	21	36	441
+class.destructor	100	442	43	47	454
+class.friend	46	429	31	36	441
+class.implicit-assign	1	1	0	0	1
+class.implicit-ctor	36	34	17	2	35
+class.implicit-dtor	327	279	11	6	293
+class.local	22	18	1	3	17
+class.member-function	2992	442	45	47	454
+class.member-init	287	442	44	47	454
+class.multiple-base	7	429	26	36	441
+class.nested	161	443	48	48	455
+class.pure-virtual	18	442	39	47	454
+class.static-const-init	40	442	35	47	454
+class.static-function	635	442	43	47	454
+class.static-member	4	429	1	36	441
+class.virtual-function	553	442	39	47	454
+convert.base-to-derived	22	442	35	47	454
+convert.constructor	1363	429	21	36	441
+convert.derived-to-base	18989	442	41	47	454
+convert.user-defined-operator	1109	116	2	0	124
+expr.bool-literal	32106	431	34	38	443
+expr.const_cast	55	431	34	41	443
+expr.copy-construct-elidable	3096	433	31	40	445
+expr.copy-or-convert-construct	6577	442	40	47	454
+expr.default-argument-use	3838	430	29	37	442
+expr.delete	337	430	31	37	442
+expr.delete-array	16	4	0	2	4
+expr.functional-cast	93	349	5	4	369
+expr.lvalue-conditional-or-comma	2051	355	23	25	381
+expr.member-call	14969	442	45	47	454
+expr.new	1059	430	31	37	442
+expr.new-array	9	4	0	2	4
+expr.new-class-placement	1	1	0	0	1
+expr.new-placement-or-global	23	429	3	36	441
+expr.operator-call	8822	442	41	47	454
+expr.pseudo-destructor-call	4	429	26	36	441
+expr.reinterpret_cast	16	429	26	36	441
+expr.static_cast	149	429	30	36	441
+expr.temporary-bound-to-reference	8773	433	31	40	445
+expr.temporary-destroyed	33	7	1	1	8
+expr.temporary-object	237	429	30	36	441
+expr.this	1084	436	38	42	448
+ext.function-name	12	440	42	45	452
+ext.statement-expression	14	212	15	21	237
+function.default-argument	719	442	45	47	454
+init.direct	6081	442	50	51	454
+init.global-destroyed	64	429	26	36	441
+init.local-destroyed	807	187	13	9	198
+init.static-destroyed	1	0	0	0	1
+linkage.extern-C	32	454	58	54	460
+namespace.named	36	429	32	36	441
+namespace.unnamed	260	137	0	1	139
+namespace.using-directive	4	3	0	1	3
+operator.free !=	5	3	1	0	3
+operator.free *=	1	3	0	0	3
+operator.free +	1	1	0	0	1
+operator.free +=	1	3	0	0	3
+operator.free -	1	1	0	0	1
+operator.free -=	1	3	0	0	3
+operator.free /=	1	3	0	0	3
+operator.free <	3	429	21	36	441
+operator.free <<	2	429	21	36	441
+operator.free <=	3	429	21	36	441
+operator.free ==	8	2	2	0	40
+operator.free >	2	429	21	36	441
+operator.free >=	2	429	21	36	441
+operator.free >>	2	429	21	36	441
+operator.free new	1	114	1	0	114
+operator.free |=	1	0	0	1	0
+operator.member !=	9	429	30	36	441
+operator.member &	4	429	21	36	441
+operator.member &=	4	429	21	36	441
+operator.member ()	23	86	1	1	83
+operator.member *	11	429	26	36	441
+operator.member *=	3	429	21	36	441
+operator.member +	8	429	26	36	441
+operator.member ++	8	429	26	36	441
+operator.member +=	5	429	21	36	441
+operator.member -	6	429	21	36	441
+operator.member --	2	429	21	36	441
+operator.member -=	4	429	21	36	441
+operator.member ->	3	429	21	36	441
+operator.member /	1	3	0	0	3
+operator.member /=	1	1	0	0	1
+operator.member <	4	429	26	36	441
+operator.member <<	1	34	0	0	61
+operator.member <<=	1	429	21	36	441
+operator.member =	10	429	21	36	441
+operator.member ==	7	429	30	36	441
+operator.member >>	1	34	0	0	61
+operator.member >>=	1	429	21	36	441
+operator.member []	13	442	43	47	454
+operator.member ^	2	429	21	36	441
+operator.member ^=	2	429	21	36	441
+operator.member delete	8	17	0	0	16
+operator.member new	7	17	0	0	16
+operator.member |	3	429	21	36	441
+operator.member |=	3	429	21	36	441
+operator.member ~	3	429	21	36	441
+overload.function	1246	443	47	48	455
+overload.member	183	442	43	47	454
+reference.member	6	35	1	0	73
+reference.parameter	1852	442	43	47	454
+reference.return	102	442	43	47	454
+reference.variable	97	429	26	36	441
+stmt.condition-declaration	1346	225	5	0	260
+stmt.for-declaration	1685	432	35	39	444
+template.adl-candidate	301	429	30	36	441
+template.class	64	442	43	47	454
+template.class-specialization	18	429	21	36	441
+template.default-argument	12	429	30	36	441
+template.dependent-member	915	429	30	36	441
+template.dependent-qualified-name	68	429	30	36	441
+template.dependent-signature	133	429	26	36	441
+template.explicit-instantiation	15	2	0	0	2
+template.function	396	429	30	36	441
+template.function-specialization	123	327	22	0	329
+template.member-function	102	429	30	36	441
+template.nontype-parameter	28	442	43	47	454
+template.partial-specialization	17	429	30	36	441
+template.template-parameter	1	429	26	36	441
+template.unresolved-lookup	379	429	30	36	441
+template.unresolved-member	26	429	30	36	441
+type.floating-point	330	430	27	37	442

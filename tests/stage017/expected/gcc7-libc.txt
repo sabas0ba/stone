@@ -1,0 +1,177 @@
+# source=gcc-7.5.0 target=riscv32-unknown-elf languages=c,c++ (tools/gcc7.sh)
+# host=g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0
+# reader=Ubuntu clang version 18.1.3 (1ubuntu1) -std=gnu++98
+# symbol	programs
+_GLOBAL_OFFSET_TABLE_	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+__ctype_b_loc	cpp gen xg++ xgcc
+__ctype_tolower_loc	cpp gen xg++ xgcc
+__dso_handle	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+__errno_location	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+__fsetlocking	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+__isoc23_sscanf	Tcollect2 Tlto-wrapper cc1 cc1plus gcov lto1
+__isoc23_strtol	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-tool gen lto1 xg++ xgcc
+__isoc23_strtoul	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+__isoc23_strtoull	cc1 cc1plus lto1
+__popcountdi2	cc1 cc1plus gcov gcov-dump gcov-tool lto1
+__stack_chk_fail	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+_exit	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+abort	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+access	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov-tool gen lto1 xg++ xgcc
+asctime	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+atexit	Tcollect2 Tlto-wrapper cpp xg++ xgcc
+atof	gcov-tool
+atoi	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+atol	cc1 gen
+bsearch	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+calloc	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+chdir	Tcollect2 gcov-tool
+clearerr_unlocked	gen
+close	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+closedir	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+ctime	gen
+dl_iterate_phdr	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+dup2	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+environ	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+execv	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+execvp	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+exit	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+exp	gen
+fclose	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fcntl	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool lto1 xg++ xgcc
+fdopen	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+feof	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+ferror	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+ferror_unlocked	gen
+fflush	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+fflush_unlocked	gen
+fgetc	cpp xg++ xgcc
+fgetc_unlocked	gen
+fgets	Tcollect2 Tlto-wrapper cpp gcov xg++ xgcc
+fgets_unlocked	gen
+fileno_unlocked	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+fnmatch	cc1 cc1plus gen lto1
+fopen	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fork	lto1
+fprintf	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fputc	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fputc_unlocked	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fputs	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fputs_unlocked	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fread	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fread_unlocked	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+free	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+freopen	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fscanf	Tcollect2 Tlto-wrapper gen lto1
+fseek	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fstat	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+ftell	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+ftw	gcov-tool
+fwrite	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+fwrite_unlocked	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+getc	Tcollect2 cc1 cc1plus
+getc_unlocked	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+getcwd	Tcollect2 cc1 cc1plus gcov-tool gen lto1
+getenv	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+getopt_long	gcov gcov-dump gcov-tool gen
+getpagesize	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+getpid	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+getrlimit	Tlto-wrapper cc1 cc1plus cpp lto1 xg++ xgcc
+getrusage	cc1 cc1plus gen lto1
+gettimeofday	cc1 cc1plus cpp lto1 xg++ xgcc
+gmtime	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+iconv	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+iconv_close	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+iconv_open	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+ioctl	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+isatty	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+kill	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+ldexp	cc1 cc1plus lto1
+localtime	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+log	gen
+lseek	Tlto-wrapper cc1 cc1plus lto1
+lstat	Tcollect2 Tlto-wrapper
+madvise	cc1 cc1plus lto1
+malloc	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+memchr	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+memcmp	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+memcpy	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+memmove	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+memset	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+mkdir	gcov-tool
+mkstemps	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+mmap	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+munmap	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool lto1 xg++ xgcc
+nftw	gcov-tool
+open	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+opendir	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+optarg	gcov gcov-tool gen
+optind	gcov gcov-dump gcov-tool gen
+pclose	cc1 cc1plus lto1
+perror	cc1 cc1plus gen lto1
+pipe	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+popen	cc1 cc1plus lto1
+prctl	lto1
+printf	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+putc	Tcollect2 Tlto-wrapper cc1 cc1plus lto1
+putc_unlocked	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+putchar	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov-dump gen lto1 xg++ xgcc
+putchar_unlocked	gen
+putenv	Tcollect2 Tlto-wrapper cpp xg++ xgcc
+puts	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov-dump gcov-tool gen lto1 xg++ xgcc
+qsort	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+raise	Tcollect2 cc1 cc1plus lto1
+read	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+readdir	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+realloc	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+realpath	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+remove	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib gcov-tool gen xg++ xgcc
+rename	Tcollect2 gen
+rewind	gen
+sbrk	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+setbuf	cc1 cc1plus gcov gcov-dump gcov-tool lto1
+setenv	cpp xg++ xgcc
+setrlimit	Tlto-wrapper cc1 cc1plus cpp lto1 xg++ xgcc
+signal	Tcollect2 Tlto-wrapper cc1 cc1plus cpp lto1 xg++ xgcc
+sleep	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+snprintf	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+sprintf	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+sscanf	Tlto-wrapper cc1 cc1plus cpp gcov-tool gen lto1 xg++ xgcc
+stat	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+stderr	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+stdin	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+stdout	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strcasecmp	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strcat	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strchr	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strcmp	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strcpy	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strcspn	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strdup	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strerror	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strlen	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strncasecmp	Tlto-wrapper cc1 cc1plus cpp gen lto1 xg++ xgcc
+strncat	Tcollect2 cc1 cc1plus gcov lto1
+strncmp	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strncpy	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib gcov gen lto1 xg++ xgcc
+strnlen	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strpbrk	Tcollect2 cc1 cc1plus gcov gen lto1
+strrchr	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strsignal	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcc-ar gcc-nm gcc-ranlib lto1 xg++ xgcc
+strspn	Tcollect2 cc1 cc1plus gcov gen lto1
+strstr	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+strtok	cc1 cc1plus lto1
+strverscmp	cpp xg++ xgcc
+sysconf	cc1 cc1plus lto1
+time	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+times	cc1 cc1plus lto1
+ungetc	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+unlink	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov lto1 xg++ xgcc
+unsetenv	cpp xg++ xgcc
+vasprintf	cc1 cc1plus gen lto1
+vfork	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+vfprintf	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+vprintf	gen
+vsprintf	Tcollect2 Tlto-wrapper cc1 cc1plus cpp gcov gcov-dump gcov-tool gen lto1 xg++ xgcc
+wait4	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib xg++ xgcc
+waitpid	Tcollect2 Tlto-wrapper cpp gcc-ar gcc-nm gcc-ranlib lto1 xg++ xgcc
+write	Tcollect2 Tlto-wrapper cc1plus cpp gcc-ar gcc-nm gcc-ranlib lto1 xg++ xgcc
