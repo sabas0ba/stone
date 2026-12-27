@@ -16,9 +16,36 @@ static int is_paramlist(long i)
     struct token *t = &toks[i];
     if (t->kind == T_PUNCT && (t->punct == ')' || t->punct == P_ELLIPSIS))
         return 1;
-    if (t->kind == T_KW && (t->id->kw == K_REGISTER || t->id->kw == K_ATTRIBUTE))
-        return t->id->kw == K_REGISTER;
-    return is_typename(t);
+    if (t->kind == T_KW && t->id->kw == K_REGISTER)
+        return 1;
+    if (t->kind == T_KW && t->id->kw == K_ATTRIBUTE) {
+        /* 仮引数の前の __attribute__ ((...)): その後ろで決まる */
+        int depth = 0;
+        for (i++; toks[i].kind != T_EOF; i++) {
+            if (toks[i].kind != T_PUNCT)
+                continue;
+            if (toks[i].punct == '(')
+                depth++;
+            else if (toks[i].punct == ')' && --depth == 0)
+                return is_paramlist(i + 1);
+        }
+        return 0;
+    }
+    if (!is_typename(t))
+        return 0;
+    if (t->kind == T_IDENT) {
+        /* T (a, b) の形は値である。T (x) と T (*x) と T (U) は仮引数と読む */
+        long e;
+        if (type_at(i, &e) && toks[e].kind == T_PUNCT && toks[e].punct == '(') {
+            struct token *u = &toks[e + 1];
+            if (u->kind == T_PUNCT)
+                return u->punct == ')' || u->punct == '*' || u->punct == '&'
+                    || u->punct == P_ELLIPSIS || u->punct == P_SCOPE;
+            return is_typename(u) || (u->kind == T_IDENT && u[1].kind == T_PUNCT
+                                      && u[1].punct == ')');
+        }
+    }
+    return 1;
 }
 
 /* throw () を読み飛ばす。例外は無いので意味を持たない */
@@ -270,11 +297,13 @@ static void defer_body(struct sym *s, struct scope *lex)
     skip_body();
 }
 
+#define MAXINITARG 24
+
 /* 構築子の : の後の並び。基底とメンバごとの実引数を集める */
 struct meminit {
     struct type *base;
     struct member *mem;
-    struct node *av[8];
+    struct node *av[MAXINITARG];
     int n;
     struct meminit *next;
 };
@@ -307,7 +336,7 @@ static struct meminit *ctor_inits(struct type *c)
         }
         expect_p('(');
         m->n = read_args(av);
-        if (m->n > 8)
+        if (m->n > MAXINITARG)
             perr("メンバの初期化の実引数が多すぎる");
         for (i = 0; i < m->n; i++)
             m->av[i] = av[i];
@@ -412,6 +441,13 @@ static void cxx_funcbody(struct sym *s, struct scope *lex)
     struct param *p;
     struct node *body = mkstmt(S_BLOCK), **tail = &body->a, *self = 0;
     int savelevel = level, sloopd = loopdepth, scond = condnest;
+    if (s->body && s->noextdef && !s->emitted) {
+        /* gnu_inline の本体の後に，外部の定義が来た */
+        s->body = 0;
+        s->params = s->locals = 0;
+        s->noextdef = s->isinline = 0;
+        s->at.weak = 0;
+    }
     if (s->body)
         error_tok(tok(), "関数の再定義", s->name->s);
     curfn = s;

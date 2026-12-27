@@ -414,6 +414,23 @@ static const char *linemarker(const char *p)
     return p;
 }
 
+/* C++ の字句の別の綴り (and，or など。C++98 2.5)。違えば 0 */
+static int alt_token(struct name *n)
+{
+    static const struct { const char *s; int punct; } alt[] = {
+        { "and", P_ANDAND }, { "or", P_OROR }, { "not", '!' }, { "xor", '^' },
+        { "bitand", '&' }, { "bitor", '|' }, { "compl", '~' }, { "and_eq", P_ANDEQ },
+        { "or_eq", P_OREQ }, { "xor_eq", P_XOREQ }, { "not_eq", P_NE }, { 0, 0 }
+    };
+    int i;
+    if (n->kw || !strchr("anoxbc", n->s[0]) || n->len > 6)
+        return 0;
+    for (i = 0; alt[i].s; i++)
+        if (strcmp(n->s, alt[i].s) == 0)
+            return alt[i].punct;
+    return 0;
+}
+
 static void lex(const char *p)
 {
     int bol = 1;
@@ -562,9 +579,14 @@ static void lex(const char *p)
             const char *s = p;
             struct name *n;
             struct token *t;
+            int i;
             while (isidc(*p))
                 p++;
             n = intern(s, p - s);
+            if (cxx && (i = alt_token(n)) != 0) {
+                newtok(T_PUNCT)->punct = i;
+                continue;
+            }
             t = newtok(n->kw ? T_KW : T_IDENT);
             t->id = n;
             continue;
@@ -1037,7 +1059,8 @@ struct sym {
     int vidx;               /* 仮想関数表の欄 */
     unsigned isstaticmem : 1, isvirt : 1, ispure : 1, isctor : 1, isdtor : 1, isconv : 1,
         isexplicit : 1, ismutable : 1, isimplicit : 1, isdeleting : 1, isinjected : 1,
-        isspec : 1;         /* 明示的な特殊化 */
+        isspec : 1,         /* 明示的な特殊化 */
+        isblockfn : 1;      /* 区間の中の extern 宣言の別名 */
     long ord;               /* 宣言の通し番号 */
     struct tmpl *tmpl;      /* SY_TEMPLATE (型紙の中の仮引数なら 0) */
     struct inst *finst;     /* 関数テンプレートの具体化 */
@@ -2358,7 +2381,7 @@ static int is_lvalue(struct node *n)
     return n->op == N_VAR || n->op == N_DEREF || n->op == N_MEMBER || n->op == N_STR
         || n->op == N_COMPLIT || n->op == N_RETOBJ
         || (cxx && (n->op == N_ASSIGN || n->op == N_OPASSIGN || n->op == N_PREINC)
-            && n->a && !isclassy(n->ty))
+            && n->a && (n->op == N_ASSIGN || !isclassy(n->ty)))
         || (cxx && n->op == N_COMMA && is_lvalue(n->b))
         || (cxx && n->op == N_COND && n->val2 != 1 && is_lvalue(n->b) && is_lvalue(n->c)
             && sametype(n->b->ty, n->ty, 0) && sametype(n->c->ty, n->ty, 0))
@@ -2623,8 +2646,8 @@ static struct node *binop(int op, struct node *a, struct node *b)
         struct node *u = try_operator(opname(op), a, b);
         if (u)
             return u;
-        a = to_scalar(a);
-        b = to_scalar(b);
+        a = to_scalar_for(a, isclassy(b->ty) ? 0 : b->ty);
+        b = to_scalar_for(b, a->ty);
         if (a->op == N_OVL)
             a = mkaddr(a);
         if (b->op == N_OVL)
@@ -2836,7 +2859,7 @@ static struct node *mkaddr(struct node *e)
     }
     if (cxx && e->op == N_OVL)
         return mkaddr(mkfuncname1(e));
-    if (cxx && isclassy(e->ty) && !is_lvalue(e)) {
+    if (cxx && isclassy(e->ty) && (!is_lvalue(e) || e->op == N_ASSIGN)) {
         n = mknode(N_ADDR, ptrto(e->ty));   /* クラスの値は置き場を持つ */
         n->a = e;
         return n;
@@ -2848,6 +2871,16 @@ static struct node *mkaddr(struct node *e)
     n = mknode(N_ADDR, ptrto(e->ty));
     n->a = e;
     return n;
+}
+
+/* C++: 条件式・カンマ式・代入が左辺値になる所を，番地の参照先に直す。番地を
+ * 直に求められる形だけを，読み書きの対象として後の処理に渡す */
+static struct node *settle_lvalue(struct node *l)
+{
+    if ((l->op == N_COND || l->op == N_COMMA || l->op == N_ASSIGN || l->op == N_OPASSIGN
+         || l->op == N_PREINC) && !isclassy(l->ty) && is_lvalue(l))
+        return mkderef(mkaddr(l));
+    return l;
 }
 
 static struct node *mkmember(struct node *s, struct name *mn)
@@ -3164,6 +3197,8 @@ static struct node *postfix_tail(struct node *n)
                     continue;
                 }
             }
+            if (cxx)
+                n = settle_lvalue(n);
             if (!is_lvalue(n))
                 perr("++ / -- の被演算子が左辺値でない");
             m = mknode(N_POSTINC, n->ty);
@@ -3203,6 +3238,8 @@ static struct node *unary_expr(void)
                 if (m)
                     return m;
             }
+            if (cxx)
+                e = settle_lvalue(e);
             if (!is_lvalue(e))
                 perr("++ / -- の被演算子が左辺値でない");
             m = mknode(N_PREINC, e->ty);
@@ -3499,6 +3536,7 @@ static struct node *cond_expr(void)
         if (b->op == N_OVL)
             b = pick_overload(b, a->ty);
         if (is_lvalue(a) && is_lvalue(b) && !elvis && a->ty->kind != TY_ARRAY
+            && a->ty->kind != TY_FUNC
             && sametype(a->ty, b->ty, 0)) {
             /* 両方が同じ型の左辺値なら，結果も左辺値 */
             if (eval_int(c, &cv) && !isclassy(a->ty))
@@ -3511,9 +3549,11 @@ static struct node *cond_expr(void)
         }
         if (isclassy(a->ty) || isclassy(b->ty)) {
             /* 片方のクラスに揃える */
-            if (!isclassy(a->ty) || (isclassy(b->ty) && derive_depth(a->ty, b->ty) > 0))
+            if (!isclassy(a->ty) || (isclassy(b->ty) && a->ty->sd != b->ty->sd
+                                     && ics(a, unqual(b->ty)) >= 0))
                 a = assign_conv(a, unqual(b->ty));
-            else if (!isclassy(b->ty) || derive_depth(b->ty, a->ty) > 0)
+            else if (!isclassy(b->ty) || (a->ty->sd != b->ty->sd
+                                          && ics(b, unqual(a->ty)) >= 0))
                 b = assign_conv(b, unqual(a->ty));
             if (nontrivial(a->ty))
                 return cond_object(c, a, b);
@@ -3609,13 +3649,16 @@ static struct node *assign_expr(void)
         char ob[8];
         r = assign_expr();
         sprintf(ob, "%s=", nm);
-        n = op || l->ty->sd->userassign ? try_operator(ob, l, r) : 0;
+        n = op || l->ty->sd->userassign || template_assign(l->ty, r->ty)
+            ? try_operator(ob, l, r) : 0;
         if (n)
             return n;
         if (op)
             perr("クラスの複合代入の演算子が無い");
         return assign_object(l, r);
     }
+    if (cxx)
+        l = settle_lvalue(l);
     if (!is_lvalue(l))
         perr("代入の左辺が左辺値でない");
     if (l->ty->kind == TY_ARRAY || l->ty->kind == TY_FUNC)
@@ -4109,6 +4152,8 @@ static int complit_init(struct node *e, struct ient **ip)
 static i64 init_value(struct ilist *l, struct type *ty, i64 off, struct member *bf,
                       struct node *pending)
 {
+    if (cxx && isclassy(elemtype(ty)))
+        iscomplete(elemtype(ty));       /* テンプレートのクラスはここで具体化する */
     if (!pending && ischararray(ty)
         && (tok()->kind == T_STR || (ispunct_('{') && peekn(1)->kind == T_STR)))
         return init_string(l, ty, off);
@@ -4142,6 +4187,11 @@ static i64 init_value(struct ilist *l, struct type *ty, i64 off, struct member *
             if (ty->kind == TY_ARRAY)
                 perr("配列を配列で初期化した");
             iadd(l, off, ty, e, 0);
+            return 1;
+        }
+        if (cxx && isclassy(ty) && isclassy(e->ty) && ics(e, unqual(ty)) >= 0) {
+            /* 変換関数で要素の型になる値 (C++98 8.5.1 の 12) */
+            iadd(l, off, ty, assign_conv(e, unqual(ty)), 0);
             return 1;
         }
         init_elided(l, ty, off, e);
@@ -4344,6 +4394,12 @@ static int is_ctor_expr(void)
     long e;
     if (tok()->kind == T_KW || !type_at(tp, &e))
         return 0;
+    if (toks[e].kind == T_PUNCT && toks[e].punct == '(' && toks[e + 1].kind == T_IDENT
+        && toks[e + 2].kind == T_PUNCT && toks[e + 2].punct == ')'
+        && toks[e + 3].kind == T_PUNCT
+        && (toks[e + 3].punct == ';' || toks[e + 3].punct == '=' || toks[e + 3].punct == ','
+            || toks[e + 3].punct == '['))
+        return 0;                       /* T (x); */
     return toks[e].kind == T_PUNCT && toks[e].punct == '('
         && !(toks[e + 1].kind == T_PUNCT && toks[e + 1].punct == '*');
 }
@@ -4520,6 +4576,15 @@ static struct node *asm_stmt(void)
     return s;
 }
 
+/* ラベル・case・default の後ろ。C++ では宣言にもラベルが付くので，空の文に
+ * 付けて，宣言は区間の次の項目として読む */
+static struct node *labelled_stmt(void)
+{
+    if (ispunct_('}') || (cxx && is_declstart(tok())))
+        return mkstmt(S_NULL);
+    return stmt();
+}
+
 static struct node *stmt(void)
 {
     struct token *t = tok();
@@ -4540,10 +4605,7 @@ static struct node *stmt(void)
         /* ラベルの後ろの属性。asm はここでは文 (asm ラベルではない) */
         if (iskw(K_ATTRIBUTE))
             parse_attrs(&at);
-        if (ispunct_('}') || (cxx && is_declstart(tok())))
-            s->a = mkstmt(S_NULL);      /* C++ では宣言にもラベルが付く */
-        else
-            s->a = stmt();
+        s->a = labelled_stmt();
         return s;
     }
     if (t->kind == T_KW) {
@@ -4658,7 +4720,7 @@ static struct node *stmt(void)
             s->val2 = wrap(hi, cursw->ty);
             *cursw->casetail = s;
             cursw->casetail = &s->nextcase;
-            s->a = ispunct_('}') ? mkstmt(S_NULL) : stmt();
+            s->a = labelled_stmt();
             return s;
         }
         case K_DEFAULT:
@@ -4669,7 +4731,7 @@ static struct node *stmt(void)
             s = mkstmt(S_DEFAULT);
             *cursw->casetail = s;
             cursw->casetail = &s->nextcase;
-            s->a = ispunct_('}') ? mkstmt(S_NULL) : stmt();
+            s->a = labelled_stmt();
             return s;
         case K_BREAK:
             advance();
@@ -4823,6 +4885,7 @@ static void bind_alias(struct sym *g)
         return;
     a = bind(g->name, g->kind, g->ty);
     a->alias_of = g;
+    a->isblockfn = 1;
 }
 
 static void add_local(struct sym *s)
@@ -4933,7 +4996,7 @@ static void declaration(int global, struct node ***tail)
                 s->isinline = 1;
                 /* gnu89 (と gnu_inline 属性): extern inline は外部の定義を出さない。
                  * extern の無い inline は普通の外部の定義を出す */
-                if (d.sclass == SC_EXTERN && !cxx)
+                if (d.sclass == SC_EXTERN && (!cxx || at.gnu_inline))
                     s->noextdef = 1;
             }
             bind_alias(s);
@@ -4950,6 +5013,8 @@ static void declaration(int global, struct node ***tail)
             if (cxx && global && sc == SC_NONE && isconstobj(t) && !declscope
                 && !lookup_in(curscope, n, 0))
                 sc = SC_STATIC;
+            if (cxx && global && sc == SC_EXTERN && ispunct_('='))
+                sc = SC_NONE;           /* 初期化子があれば定義である */
             s = global_sym(n, SY_VAR, t, sc, &at);
             declscope = 0;
             bind_alias(s);
@@ -6717,7 +6782,10 @@ static struct val gen(struct node *n)
         a = gen(n->a);
         r = truth(a, n->a->ty);
         emit("snez %s, %s", R(r), R(r));
-        emit("%s %s, .L%d", n->op == N_LAND ? "beqz" : "bnez", R(r), lend);
+        if (cxx)
+            emit_br(n->op == N_LAND ? "beqz" : "bnez", R(r), lend);
+        else    /* 遠ければ組立ての誤りになる。C の出力は ncc1 のままにする */
+            emit("%s %s, .L%d", n->op == N_LAND ? "beqz" : "bnez", R(r), lend);
         free_reg(r);
         b = gen(n->b);
         {

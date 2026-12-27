@@ -134,7 +134,13 @@ C++ の側のソースは，見通しのために `cxxname.h` (有効範囲・�
 | G5 | `wide-int`。部分特殊化の順位，置換えの失敗 | genattr・genattr-common・gencodes・genconditions・gencondmd・genconfig・genemit・genextract・genflags・genopinit・genoutput・genpeep・genpreds・gentarget-def (14) |
 | G6 | `std::sort` などの header，`log` と `exp` | genattrtab・genautomata・genrecog (3) |
 
-G6 の後に，生成物を使って cc1 の単位へ進む。その段取りは G6 の結果を見て決める。
+G6 の後は，生成物を使って cc1 を組む。cc1 の C++ の単位は 433 で，ほかに C の単位が 55 (libiberty・libdecnumber・libbacktrace・zlib) と GMP・MPFR・MPC がある。
+
+| 段 | 内容 | 完了条件 |
+|---|---|---|
+| H1 | cc1 の C++ の単位 433 を訳す | すべて `.o` になる。足した形は，小さな試験の出力を host の g++ と比べる |
+| H2 | C の単位と GMP・MPFR・MPC を訳し，cc1 を結合する | 結合できる |
+| H3 | cc1 を stone の OS で走らせる | 試験の C を訳した `.s` が，host の g++ で組んだ同じ cc1 の出力とバイト単位で一致する |
 
 ## 7. 未決事項
 

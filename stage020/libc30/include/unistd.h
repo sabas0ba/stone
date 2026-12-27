@@ -95,6 +95,10 @@ int spawnf(const char *path, char **argv, char *in, char *out, char *err,
  * **0 を返さない**のは，0 を「番号が無い」の意味に使う書き方がある
  * ためである */
 int getpid(void);
+
+/* 端末か。kernel32 は fd の先が端末かを答えないので，いつも 0 と
+ * errno = ENOTTY を返す (色付けや行単位の緩衝を選ぶ側は，端末でないと読む) */
+int isatty(int fd);
 void _exit(int status);
 
 /* 実行時の上限を訊く (第 25 世代。docs/stage017-gcc.md 8.9)。

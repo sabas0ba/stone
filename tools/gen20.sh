@@ -3,8 +3,9 @@
 #
 #   gen20.sh config      GMP・libiberty・gcc/ を stone の libc (libc30) と C++ の
 #                        header (cxxrt1) で configure し，生成物を揃える
-#   gen20.sh units <c|cxx>   生成器に要る単位の一覧 (「obj source」)
-#   gen20.sh objs <c|cxx>    その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
+#   gen20.sh units <c|cxx|cc1>  単位の一覧 (「obj source」)。c と cxx は生成器に要るもの，
+#                        cc1 は cc1 の C++ の単位
+#   gen20.sh objs <c|cxx|cc1>   その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
@@ -84,6 +85,10 @@ config() {
     configure libiberty "$src/libiberty/configure" --srcdir="$src/libiberty"
     configure libcpp "$src/libcpp/configure" --srcdir="$src/libcpp" --disable-nls \
         CXX="g++ -std=gnu++98 -nostdinc++ -isystem $cxx" CXXFLAGS='-O0 -w -fpermissive'
+    configure libdecnumber "$src/libdecnumber/configure" --srcdir="$src/libdecnumber" \
+        --target=riscv32-unknown-elf
+    configure libbacktrace "$src/libbacktrace/configure" --srcdir="$src/libbacktrace" \
+        --host="$triple" --disable-shared
     configure gcc "$src/gcc/configure" --srcdir="$src/gcc" --build="$triple" --host="$triple" \
         --target=riscv32-unknown-elf --enable-languages=c,c++ --disable-plugin \
         --disable-nls --disable-shared CFLAGS='-O0 -w' CXXFLAGS='-O0 -w -fpermissive' \
@@ -93,7 +98,10 @@ config() {
     mv "$work/gcc/auto-host.h" "$work/auto-host.h"
     (cd "$ref/obj/gcc" && cp ./*.h ./*.c ./*.def gtyp-input.list "$work/gcc/" 2> /dev/null) || true
     mv "$work/auto-host.h" "$work/gcc/auto-host.h"
-    mkdir -p "$work/gcc/build"
+    mkdir -p "$work/gcc/build" "$work/gcc/common" "$work/gcc/c-family"
+    cp "$ref/obj/gcc/params.list" "$work/gcc/"
+    cp "$ref/obj/gcc/common/common-target-hooks-def.h" "$work/gcc/common/"
+    cp "$ref/obj/gcc/c-family/c-target-hooks-def.h" "$work/gcc/c-family/"
     cp "$ref/obj/gcc/build/gencondmd.c" "$work/gcc/build/"
     # libcpp の Makefile が作る 1 行の見出し
     echo '#define LOCALEDIR "/usr/local/share/locale"' > "$work/libcpp/localedir.h"
@@ -104,7 +112,8 @@ config() {
 # 生成器に結合される単位。host の結合では glibc が持つ関数 (getopt・fnmatch) を
 # glibc から取っているので，libiberty のものを足す
 units() {
-    case "$1" in c) k=cc ;; cxx) k=cxx ;; *) die "units c|cxx" ;; esac
+    case "$1" in c) k=cc ;; cxx) k=cxx ;; cc1) awk '$1 == "cc1" && $2 == "cxx" { print $3, $4 }' "$ref/units.txt" | sort -u; return ;;
+    *) die "units c|cxx|cc1" ;; esac
     {
     awk -v k="$k" '$1 ~ /^build\// && $2 == k { print $3, $4 }' "$ref/units.txt"
     if [ "$k" = cc ]; then
@@ -120,13 +129,15 @@ obj1() {
     case "$s" in
     libiberty/*) inc="-I$work/libiberty -I$src/include" ;;
     libcpp/*) inc="-I$work/libcpp -I$src/libcpp -I$src/include -I$src/libcpp/include" ;;
-    *) inc="-I$work/gcc -I$src/gcc -I$src/include -I$src/libcpp/include -I$work/gmp" ;;
+    *) inc="-I$work/gcc -I$src/gcc -I$src/include -I$src/libcpp/include -I$work/gmp
+        -I$ext/mpfr/src -I$ext/mpc/src -I$src/libdecnumber -I$src/libdecnumber/dpd
+        -I$work/libdecnumber -I$src/libbacktrace -I$work/libbacktrace -I$src/zlib" ;;
     esac
     f="$src/$s"
     [ -f "$f" ] || f="$work/gcc/$s"     # 生成した単位
     b="$work/obj/$(echo "${o%.o}" | tr / _)"
     lang="-x c -std=gnu89"; flag=
-    if [ "$k" = cxx ]; then lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++'; fi
+    if [ "$k" != c ]; then lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++'; fi
     # 単位ごとの -D は，host で組んだ時の命令行から取る
     nr=$(awk -v o="$o" '$2 == o { print $4; exit }' "$ref/compiles.txt")
     set --
@@ -361,6 +372,7 @@ iberty) iberty ;;
 link) link "$1" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
+    # shellcheck disable=SC2086
     [ "$*" = all ] && set -- $all_gens
     mkdir -p "$work/run"
     # 前の結果を残さない (途中で止まった時に，古い合格を数えないため)
@@ -377,5 +389,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | link <build/genX> | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1> | objs <c|cxx|cc1> | link <build/genX> | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac
