@@ -574,6 +574,16 @@ static struct node *construct(struct node *lv, struct node **av, int n, int copy
         }
     }
     set = t->sd->userctor ? ctor_set(t) : 0;
+    if (n == 1 && isclassy(av[0]->ty) && !derives(av[0]->ty, t, &off) && !t->sd->usercopy
+        && !userconv && converting_ctor(av[0], t) < 0) {
+        /* 変換関数で作ってから写す。写しは省く */
+        int rank;
+        s = find_conversion(av[0]->ty, t, &rank);
+        if (s) {
+            a = call_conversion(av[0], s);
+            return construct(lv, &a, 1, copyinit);
+        }
+    }
     if (!set) {
         if (n)
             perr("合う構築子が無い");
@@ -642,12 +652,16 @@ static struct node *default_construct(struct node *lv)
 /* クラスの値 e を型 t へ変える変換関数。無ければ 0。*rank に変換の悪さ */
 static struct sym *find_conversion(struct type *c, struct type *t, int *rank)
 {
-    struct sym *s, *best = 0;
+    struct sym *f, *s, *best = 0;
     struct base *b;
     int br = 1000;
-    for (s = c->sd->convs; s; s = s->nextconv) {
+    iscomplete(c);
+    for (f = c->sd->convs; f; f = f->nextconv) {
         struct node probe;
         int r;
+        s = f->kind == SY_TEMPLATE ? deduce_conv(f->tmpl, t) : f;
+        if (!s)
+            continue;
         memset(&probe, 0, sizeof probe);
         probe.op = N_CAST;
         probe.ty = s->ty->base;
@@ -710,7 +724,10 @@ static struct node *to_scalar(struct node *e)
         return e;
     while (c) {
         for (s = c->sd->convs; s; s = s->nextconv) {
-            struct type *t = s->ty->base->kind == TY_REF ? s->ty->base->base : s->ty->base;
+            struct type *t;
+            if (s->kind == SY_TEMPLATE)
+                continue;
+            t = s->ty->base->kind == TY_REF ? s->ty->base->base : s->ty->base;
             if (!isscalar(t) || ((e->ty->qual & Q_CONST) && !(s->ty->memq & Q_CONST)))
                 continue;
             if (best)

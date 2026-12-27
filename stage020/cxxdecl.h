@@ -536,6 +536,20 @@ static void take_param_names(struct sym *s, struct type *t)
         q->name = p->name;
 }
 
+/* operator の後の，変換する先の型 */
+static struct type *conv_type(void)
+{
+    struct type *t = simple_type();
+    while (ispunct_('*') || ispunct_('&'))
+        if (accept_p('*'))
+            t = ptrto(t);
+        else {
+            advance();
+            t = refto(t);
+        }
+    return t;
+}
+
 /* メンバ関数の宣言が続く位置で，構築子・解体子・変換関数なら読んで名前と型を
  * 返す。*kind は 1 構築子，2 解体子，3 変換関数。それ以外は 0 */
 static struct type *special_declarator(struct scope *sc, struct name **n, int *kind)
@@ -554,14 +568,7 @@ static struct type *special_declarator(struct scope *sc, struct name **n, int *k
         *kind = 2;
     } else if (iskw(K_OPERATOR) && is_typename(peekn(1))) {
         advance();
-        t = simple_type();
-        while (ispunct_('*') || ispunct_('&'))
-            if (accept_p('*'))
-                t = ptrto(t);
-            else {
-                advance();
-                t = refto(t);
-            }
+        t = conv_type();
         *n = intern("(conv)", 6);
         *kind = 3;
     } else
@@ -1011,7 +1018,8 @@ nextdecl:;
                 /* 仮想の解体子を，暗黙の解体子が上書きする */
                 sd->vtab[norder] = sd->vtab[norder + 1] = special(t, SP_DTOR);
             }
-    if (--classdepth == 0)
+    /* 具体化は本体を後回しにするので，読み残しは外のクラスのものである */
+    if (--classdepth == 0 && !lazybody)
         run_deferred();
 }
 
@@ -1078,6 +1086,8 @@ static int outside_special(void)
         i++;
         inl = 1;
     }
+    if (toks[i].kind == T_PUNCT && toks[i].punct == P_SCOPE)
+        i++;
     if (toks[i].kind != T_IDENT || toks[i + 1].kind != T_PUNCT || toks[i + 1].punct != P_SCOPE)
         return 0;
     /* 修飾の並びの最後の :: まで進む */

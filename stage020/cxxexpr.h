@@ -43,6 +43,7 @@ static struct node *call_conversion(struct node *e, struct sym *s);
 static int converting_ctor(struct node *a, struct type *t);
 static struct node *to_scalar(struct node *e);
 static int nontrivial(struct type *t);
+static int has_dtor(struct type *t);
 static struct node *make_object(struct type *t, struct node **av, int n);
 static struct node *mkobj(struct type *t, struct node *call, int isctor);
 static struct node *virtual_fn(struct node *lv, struct sym *s);
@@ -243,11 +244,11 @@ static struct node *pick_overload(struct node *n, struct type *lt)
 #define ICS_EXACT 0
 #define ICS_QUAL 1
 #define ICS_PROMO 4
-#define ICS_CONV 8              /* + 派生の深さ (20 まで) */
-#define ICS_VOIDPTR 30
-#define ICS_PTRBOOL 31
-#define ICS_USER 40             /* 利用者定義の変換 */
-#define ICS_ELLIPSIS 100
+#define ICS_CONV 8              /* + 派生の深さ (20 まで) の 2 倍 + 修飾を足すなら 1 */
+#define ICS_VOIDPTR 60          /* + 修飾を足すなら 1 */
+#define ICS_PTRBOOL 64
+#define ICS_USER 100            /* 利用者定義の変換 */
+#define ICS_ELLIPSIS 400
 
 static int userconv;            /* 利用者定義の変換の中 (2 度は使わない) */
 static int noexplicit;          /* explicit の構築子を候補にしない */
@@ -270,7 +271,7 @@ static int ics(struct node *a, struct type *t)
         if (isclassy(b) && isclassy(f) && (k = derive_depth(f, b)) >= 0) {
             if (f->qual & ~b->qual)
                 return -1;
-            return k ? ICS_CONV + k : f->qual == b->qual ? ICS_EXACT : ICS_QUAL;
+            return k ? ICS_CONV + 2 * k + (f->qual != b->qual) : f->qual == b->qual ? ICS_EXACT : ICS_QUAL;
         }
         if (lv && sametype(f, b, 1)) {
             if (f->qual & ~b->qual)
@@ -291,7 +292,7 @@ static int ics(struct node *a, struct type *t)
         if (isclassy(f)) {
             k = derive_depth(f, t);
             if (k >= 0)
-                return k ? ICS_CONV + k : ICS_EXACT;
+                return k ? ICS_CONV + 2 * k : ICS_EXACT;
         }
         if (userconv)
             return -1;
@@ -330,9 +331,9 @@ static int ics(struct node *a, struct type *t)
             return -1;
         if (isclassy(f->base) && isclassy(t->base)
             && (k = derive_depth(f->base, t->base)) >= 0)
-            return ICS_CONV + k;
+            return ICS_CONV + 2 * k + (f->base->qual != t->base->qual);
         if (t->base->kind == TY_VOID && f->base->kind != TY_FUNC)
-            return ICS_VOIDPTR;
+            return ICS_VOIDPTR + (f->base->qual != t->base->qual);
         /* T ** から T *const * など，2 段めの修飾を足す変換 */
         if (isptr(f->base) && isptr(t->base) && sametype(f->base->base, t->base->base, 1)
             && (t->base->qual & Q_CONST)
@@ -900,6 +901,14 @@ static struct node *cxx_primary(void)
     }
     if (t->kind != T_IDENT && !(t->kind == T_PUNCT && t->punct == P_SCOPE))
         return 0;
+    if (t->kind == T_IDENT && strcmp(t->id->s, "__has_trivial_destructor") == 0) {
+        struct type *ty;
+        advance();
+        expect_p('(');
+        ty = typename_();
+        expect_p(')');
+        return mknum(!has_dtor(ty), &ty_bool);
+    }
     s = qualified(tp, &end, &n, &in);
     if (!s && !n && in && toks[end].kind == T_KW && toks[end].id->kw == K_OPERATOR) {
         /* A::operator= (...) */
