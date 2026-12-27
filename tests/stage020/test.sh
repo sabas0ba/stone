@@ -286,6 +286,10 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
     r=$?
     sed 's/^/   /' "$out/gens.log"
     report $r "gen: 生成器 $(grep -c '^PASS' "$out/gens.log") / 28 個を stone の OS で走らせた出力が，ホストの g++ で組んだものと一致する"
+    sh tools/gen20.sh objs cc1 > "$out/objs-cc1.txt" 2>&1
+    r=$?
+    awk -F'\t' '$2 != "ok"' "$out/objs-cc1.txt" | head -10
+    report $r "objs: cc1 の C++ の単位 $(grep -c '	ok	' "$out/objs-cc1.txt") / $(grep -c . "$out/objs-cc1.txt") 個を ncc2 で訳す"
 else
     echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
 fi

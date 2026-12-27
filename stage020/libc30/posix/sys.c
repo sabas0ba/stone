@@ -220,6 +220,13 @@ int getpid(void) {
   return r;
 }
 
+/* fd の先が端末かを答える入口がカーネルに無いので，端末でないと答える */
+int isatty(int fd) {
+  (void)fd;
+  errno = ENOTTY;
+  return 0;
+}
+
 int spawn2(const char *path, char **argv, char *in, char *out, char *err) {
   return spawne(path, argv, in, out, err, environ);
 }

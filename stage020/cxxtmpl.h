@@ -383,6 +383,9 @@ static struct scope *bind_params(struct tdecl *d, struct targ *a, int n, struct 
             t = declarator(ds.ty, &nm);
             restore_state(&st);
             if (a[i].sym) {
+                if (a[i].sym->kind == SY_FUNC && (t->kind == TY_PTR || t->kind == TY_REF)
+                    && !sametype(t->base, a[i].sym->ty, 1))
+                    return 0;           /* 型の違う関数 */
                 a[i].ty = t;
                 curscope = sc;
                 s = p->name ? bind(p->name, SY_FUNC, a[i].sym->ty) : 0;
@@ -1605,6 +1608,52 @@ static void function_spec(void)
         expect_p(';');
 }
 
+/* 字句 t が d の仮引数の名前なら，その番号 + 1 */
+static int tparam_no(struct tdecl *d, struct token *t)
+{
+    int i;
+    for (i = 0; t->kind == T_IDENT && i < d->np; i++)
+        if (d->p[i].name == t->id)
+            return i + 1;
+    return 0;
+}
+
+/* 同じ範囲にある 2 つの宣言の，値の仮引数の型が同じか。字句で比べ，仮引数の
+ * 名前は番号で比べる */
+static int same_vparams(struct tdecl *x, struct tdecl *y)
+{
+    int i;
+    for (i = 0; i < x->np; i++) {
+        struct token *a, *b;
+        int depth = 0;
+        if (x->p[i].kind != y->p[i].kind)
+            return 0;
+        if (x->p[i].kind != TA_VAL)
+            continue;
+        for (a = &toks[x->p[i].tpos], b = &toks[y->p[i].tpos];; a++, b++) {
+            int n = tparam_no(x, a);
+            if (n && n == tparam_no(y, b))
+                continue;
+            if (a->kind == T_PUNCT && b->kind == T_PUNCT && depth == 0
+                && (a->punct == ',' || a->punct == '>' || a->punct == '=')
+                && (b->punct == ',' || b->punct == '>' || b->punct == '='))
+                break;
+            if (a->kind != b->kind || a->kind == T_EOF)
+                return 0;
+            if (a->kind == T_PUNCT) {
+                if (a->punct != b->punct)
+                    return 0;
+                if (a->punct == '(' || a->punct == '<')
+                    depth++;
+                else if (a->punct == ')' || a->punct == '>')
+                    depth--;
+            } else if ((a->kind == T_IDENT || a->kind == T_KW) && a->id != b->id)
+                return 0;
+        }
+    }
+    return 1;
+}
+
 static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *cls)
 {
     struct tdecl *d = h2 ? h2 : h1;
@@ -1678,6 +1727,8 @@ found:
             ;
         /* 戻り値の型も同じでなければ別のテンプレートである (C++98 14.5.5.1) */
         if (p || q || !sametype(s->tmpl->def->ret, d->ret, 0))
+            continue;
+        if (sc == save && !same_vparams(s->tmpl->def, d))
             continue;
         t = s->tmpl;
         break;

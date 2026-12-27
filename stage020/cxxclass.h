@@ -715,8 +715,9 @@ static int converting_ctor(struct node *a, struct type *t)
     return best;
 }
 
-/* 条件や算術に使うクラスの値を，変換関数でスカラーにする */
-static struct node *to_scalar(struct node *e)
+/* 条件や算術に使うクラスの値を，変換関数でスカラーにする。複数の変換関数が
+ * あれば，相手の被演算子の型 want (0 もある) に変えるものを取る */
+static struct node *to_scalar_for(struct node *e, struct type *want)
 {
     struct sym *s, *best = 0;
     struct type *c = e->ty;
@@ -730,13 +731,20 @@ static struct node *to_scalar(struct node *e)
             t = s->ty->base->kind == TY_REF ? s->ty->base->base : s->ty->base;
             if (!isscalar(t) || ((e->ty->qual & Q_CONST) && !(s->ty->memq & Q_CONST)))
                 continue;
-            if (best)
+            if (want && sametype(t, want, 1))
+                return call_conversion(e, s);
+            if (best && !want)
                 perr("どの変換関数を使うか決まらない");
             best = s;
         }
         c = !best && c->sd->bases ? c->sd->bases->ty : 0;
     }
     return best ? call_conversion(e, best) : e;
+}
+
+static struct node *to_scalar(struct node *e)
+{
+    return to_scalar_for(e, 0);
 }
 
 /* ==== new と delete ==== */

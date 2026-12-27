@@ -210,6 +210,8 @@ static struct sym *lookup_in(struct scope *sc, struct name *n, int tagonly)
             r = s;      /* 並びは新しい順なので，最初に宣言されたものが残る */
         else if (s->kind == SY_TYPEDEF && isclassy(s->ty))
             tag = s;
+        else if (s->kind == SY_NAMESPACE && tagonly == 2)
+            tag = s;            /* :: の前 */
     }
     return r ? r : tag;
 }
@@ -296,7 +298,7 @@ static struct sym *qualified(long i, long *end, struct name **last, struct scope
         if (s && toks[i].kind == T_PUNCT && toks[i].punct == P_SCOPE
             && s->kind != SY_NAMESPACE && !istypesym(s))
             /* :: の前では，変数や関数の名前を見ない (C++98 3.4.3) */
-            s = in ? lookup_ns(in, *last, 1) : lookup(*last, 1);
+            s = in ? lookup_ns(in, *last, 2) : lookup(*last, 2);
         if (s && toks[i].kind == T_PUNCT && toks[i].punct == '<') {
             if (s->kind == SY_TEMPLATE && (!s->tmpl || s->tmpl->isclass))
                 s = template_id(s->tmpl, (int)s->val, i, &i);
