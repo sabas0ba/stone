@@ -1,0 +1,27 @@
+// <cstdio> --- C の <stdio.h> の名前を std に入れる (C++98 17.4.1.2)
+#ifndef _CXX_CSTDIO
+#define _CXX_CSTDIO
+
+#include <stdio.h>
+
+namespace std
+{
+  using ::FILE;
+  using ::size_t;
+  using ::fopen;
+  using ::fclose;
+  using ::fread;
+  using ::fwrite;
+  using ::fgets;
+  using ::fputs;
+  using ::fputc;
+  using ::fgetc;
+  using ::printf;
+  using ::fprintf;
+  using ::sprintf;
+  using ::vfprintf;
+  using ::remove;
+  using ::rename;
+}
+
+#endif

@@ -1,0 +1,63 @@
+// <utility> --- pair と swap (C++98 20.2 の部分集合)
+//
+// swap は C++98 では <algorithm> にある。GCC 7 は <utility> にもあるかを
+// configure で調べて使い分けるので，こちらに置く。
+#ifndef _CXX_UTILITY
+#define _CXX_UTILITY
+
+namespace std
+{
+  template <class T>
+  inline void
+  swap (T &a, T &b)
+  {
+    T t (a);
+    a = b;
+    b = t;
+  }
+
+  template <class T1, class T2>
+  struct pair
+  {
+    typedef T1 first_type;
+    typedef T2 second_type;
+
+    T1 first;
+    T2 second;
+
+    pair () : first (), second () {}
+    pair (const T1 &a, const T2 &b) : first (a), second (b) {}
+    template <class U1, class U2>
+    pair (const pair<U1, U2> &p) : first (p.first), second (p.second) {}
+  };
+
+  template <class T1, class T2>
+  inline bool
+  operator== (const pair<T1, T2> &a, const pair<T1, T2> &b)
+  {
+    return a.first == b.first && a.second == b.second;
+  }
+
+  template <class T1, class T2>
+  inline bool
+  operator!= (const pair<T1, T2> &a, const pair<T1, T2> &b)
+  {
+    return !(a == b);
+  }
+
+  template <class T1, class T2>
+  inline bool
+  operator< (const pair<T1, T2> &a, const pair<T1, T2> &b)
+  {
+    return a.first < b.first || (!(b.first < a.first) && a.second < b.second);
+  }
+
+  template <class T1, class T2>
+  inline pair<T1, T2>
+  make_pair (T1 a, T2 b)
+  {
+    return pair<T1, T2> (a, b);
+  }
+}
+
+#endif

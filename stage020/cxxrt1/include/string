@@ -1,0 +1,89 @@
+// <string> --- 文字列 (C++98 21.3 の部分集合。char だけ)
+#ifndef _CXX_STRING
+#define _CXX_STRING
+
+#include <cstddef>
+#include <cstring>
+
+namespace std
+{
+  class string
+  {
+  public:
+    typedef size_t size_type;
+
+    string () : m_p (0), m_n (0) { set ("", 0); }
+    string (const char *s) : m_p (0), m_n (0) { set (s, strlen (s)); }
+    string (const string &o) : m_p (0), m_n (0) { set (o.m_p, o.m_n); }
+    ~string () { delete[] m_p; }
+
+    string &
+    operator= (const string &o)
+    {
+      set (o.m_p, o.m_n);
+      return *this;
+    }
+    string &
+    operator= (const char *s)
+    {
+      set (s, strlen (s));
+      return *this;
+    }
+    string &operator+= (const string &o) { return append (o.m_p, o.m_n); }
+    string &operator+= (const char *s) { return append (s, strlen (s)); }
+    string &operator+= (char c) { return append (&c, 1); }
+
+    const char *c_str () const { return m_p; }
+    size_type size () const { return m_n; }
+    size_type length () const { return m_n; }
+    bool empty () const { return m_n == 0; }
+    char operator[] (size_type i) const { return m_p[i]; }
+
+  private:
+    char *m_p;			// 終端の 0 を持つ
+    size_type m_n;
+
+    // s は自分の中を指していてもよい
+    void
+    set (const char *s, size_type n)
+    {
+      char *p = new char[n + 1];
+      memcpy (p, s, n);
+      p[n] = 0;
+      delete[] m_p;
+      m_p = p;
+      m_n = n;
+    }
+
+    string &
+    append (const char *s, size_type n)
+    {
+      char *p = new char[m_n + n + 1];
+      memcpy (p, m_p, m_n);
+      memcpy (p + m_n, s, n);
+      p[m_n + n] = 0;
+      delete[] m_p;
+      m_p = p;
+      m_n += n;
+      return *this;
+    }
+  };
+
+  inline bool
+  operator== (const string &a, const string &b)
+  {
+    return a.size () == b.size () && memcmp (a.c_str (), b.c_str (), a.size ()) == 0;
+  }
+  inline bool operator!= (const string &a, const string &b) { return !(a == b); }
+  inline bool operator< (const string &a, const string &b) { return strcmp (a.c_str (), b.c_str ()) < 0; }
+
+  inline string
+  operator+ (const string &a, const string &b)
+  {
+    string r (a);
+    r += b;
+    return r;
+  }
+}
+
+#endif

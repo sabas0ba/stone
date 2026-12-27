@@ -13,9 +13,13 @@
 #   6. Linux 5.4 の C の単位で，.s が ncc1 と変わらないこと
 #   7. psABI の libc (libc30) を stone の OS の上で組み，それと結合した試験が
 #      同じ OS の上で走って，ホストの libc と同じ出力とファイルを作ること
+#   8. C++ の header (cxxrt1) が，ホストの g++ の下で libstdc++ と同じ結果を
+#      出すこと
+#   9. GCC 7.5.0 の生成器が使う C の単位を訳し，組んだ libiberty が stone の
+#      OS の上でホストと同じ結果を出すこと
 #
-# 6 は Linux の単位 (tools/linux19.sh pre) が要るので，無ければ飛ばし，
-# 飛ばしたことを出す。
+# 6 は Linux の単位 (tools/linux19.sh pre)，9 は GCC 7.5.0 の基準 (tools/gcc7.sh)
+# が要るので，無ければ飛ばし，飛ばしたことを出す。
 set -u
 
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -136,35 +140,39 @@ section "libc30: stone の OS の上で組み，その上で走らせる"
 
 lc="$out/lc"
 mkdir -p "$lc/root/s/libc30"
-cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas1 tmp/build/nld1 "$lc/root/"
+cp tmp/build/npp1 tmp/build/ncc2 tmp/build/nas1 tmp/build/nld1 tmp/build/nar1 "$lc/root/"
 cp -r stage020/libc30/include stage020/libc30/src stage020/libc30/posix "$lc/root/s/libc30/"
-cp stage020/libsf1.c stage020/sf1.h stage020/sfdec1.h stage020/app30.lds "$lc/root/s/"
+cp stage020/libsf1.c stage020/sf1.h stage020/sfdec1.h stage020/app30.lds stage020/predef-ncc2.h "$lc/root/s/"
+mkdir -p "$lc/root/s/cxxrt1"
+cp stage020/cxxrt1/rt.c "$lc/root/s/cxxrt1/"
 find "$lc/root/s" -name '*.license' -exec rm -f {} +
 objs=""
 ltests=""
 {
     echo 'mkdir o'
-    for f in $(cd "$lc/root" && ls s/libsf1.c s/libc30/src/*.c s/libc30/posix/*.c \
+    for f in $(cd "$lc/root" && ls s/libsf1.c s/cxxrt1/rt.c s/libc30/src/*.c s/libc30/posix/*.c \
         s/libc30/src/*.s s/libc30/posix/*.s | grep -v src/morecore); do
         o=$(echo "${f#s/}" | tr / _)
         case $f in
         *.s) o=o/${o%.s}_s.o; echo "nas1 -o $o $f" ;;
         *)  o=o/${o%.c}.o
-            echo "npp1 -E -undef -nostdinc -x c -I/s -I/s/libc30/include -o ${o%.o}.i $f"
+            echo "npp1 -E -undef -nostdinc -x c -include /s/predef-ncc2.h -I/s -I/s/libc30/include -o ${o%.o}.i $f"
             echo "ncc2 -o ${o%.o}.s ${o%.o}.i"
             echo "nas1 -o $o ${o%.o}.s" ;;
         esac
         echo "echo \"rc $o \$?\""
         objs="$objs $o"
     done
+    echo "nar1 rcs o/libc30.a$objs"
+    echo 'echo "rc o/libc30.a $?"'
     for f in tests/stage020/libc/*.c; do
         b=$(basename "$f" .c)
         ltests="$ltests $b"
         cp "$f" "$lc/root/s/$b.c"
-        echo "npp1 -E -undef -nostdinc -x c -I/s/libc30/include -o o/$b.i s/$b.c"
+        echo "npp1 -E -undef -nostdinc -x c -include /s/predef-ncc2.h -I/s/libc30/include -o o/$b.i s/$b.c"
         echo "ncc2 -o o/$b.s o/$b.i"
         echo "nas1 -o o/$b.o o/$b.s"
-        echo "nld1 -T s/app30.lds -o o/$b.elf$objs o/$b.o"
+        echo "nld1 -T s/app30.lds -o o/$b.elf o/libc30_posix_crt0_s.o o/$b.o o/libc30.a"
         echo "echo \"rc $b.elf \$?\""
         echo "mkdir r_$b"
         echo "cd r_$b"
@@ -174,7 +182,7 @@ ltests=""
 } > "$lc/root/go.sh"
 OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$lc/root" "$lc/out"
 grep -q '^rc o/' "$lc/out.console" && ! grep '^rc o/' "$lc/out.console" | grep -qv ' 0$'
-report $? "libc30: 部品をすべて訳す"
+report $? "libc30: 部品をすべて訳し，書庫にする"
 for b in $ltests; do
     grep -q "^rc $b.elf 0\$" "$lc/out.console"
     report $? "link: $b.elf を結合する"
@@ -189,6 +197,37 @@ for b in $ltests; do
         report $r "run: $b の出力と作ったファイルがホストの libc と一致する"
     fi
 done
+
+section "cxxrt1: C++ の header"
+
+# C++ の処理系が無い段なので，ホストの g++ に読ませ，libstdc++ と比べる
+if command -v "${HOSTCXX:-g++}" > /dev/null 2>&1; then
+    cxxf="-std=gnu++98 -Wall -Wextra -O1"
+    # shellcheck disable=SC2086
+    "${HOSTCXX:-g++}" $cxxf -o "$out/std.ref" tests/stage020/cxx/std.cc \
+        && "${HOSTCXX:-g++}" $cxxf -fno-exceptions -fno-rtti -nostdinc++ \
+            -isystem stage020/cxxrt1/include -o "$out/std.our" tests/stage020/cxx/std.cc \
+        && "$out/std.ref" > "$out/std.ref.out" && "$out/std.our" > "$out/std.our.out" \
+        && diff -u "$out/std.ref.out" "$out/std.our.out"
+    report $? "cxxrt1: algorithm・list・map・set・string・utility・vector が libstdc++ と同じ結果を出す"
+else
+    echo "skip ホストの g++ が無い (HOSTCXX)。**この節は検査していない**"
+fi
+
+section "GCC 7.5.0 の libiberty (docs/stage020-cxx.md 6 章の G0)"
+
+if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
+    sh tools/gen20.sh config > "$out/gen.log" 2>&1
+    report $? "config: GMP・libiberty・libcpp・gcc/ を stone の libc で configure する"
+    sh tools/gen20.sh objs c > "$out/objs-c.txt" 2>&1
+    report $? "objs: 生成器が使う C の単位 $(grep -c . "$out/objs-c.txt") 個を ncc2 で訳す"
+    sh tools/gen20.sh iberty > "$out/iberty.log" 2>&1
+    r=$?
+    [ $r -eq 0 ] || head -20 "$out/iberty.log"
+    report $r "run: 組んだ libiberty が stone の OS の上でホストと同じ結果を出す"
+else
+    echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
+fi
 
 section "ncc2: C の出力を ncc1 から変えていない (Linux 5.4 の C の単位)"
 

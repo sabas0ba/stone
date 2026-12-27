@@ -1,0 +1,24 @@
+// <set> --- 値の集まり (C++98 23.3.3 の部分集合)
+#ifndef _CXX_SET
+#define _CXX_SET
+
+#include <__tree>
+
+namespace std
+{
+  template <class T>
+  struct __itself
+  {
+    const T &operator() (const T &v) const { return v; }
+  };
+
+  template <class T, class C = less<T> >
+  class set : public __tree<T, T, __itself<T>, C>
+  {
+  public:
+    typedef T key_type;
+    typedef T value_type;
+  };
+}
+
+#endif

@@ -23,10 +23,11 @@ GCC 7.5.0 を訳す C++ の処理系の設計を記録する。受ける C++ の
 | `ncc2` | C と C++ の処理系 (3〜4 章) |
 | `nas2` | `nas1` に，`.section` の COMDAT group の指定と `SHT_GROUP` の出力を足す |
 | `nld2` | `nld1` に，同じ名前の group を 1 つだけ残す処理を足す |
-| `nxx` | `g++` の命令行を受けるドライバ。`ncc` と同じ作りにする |
+| `nxx` | `g++` の命令行を受けるドライバ。`ncc` と同じ作りにする。GCC の `Makefile` を stone の上で回す段で作り，それまでは台本 (`tools/gen20.sh`) が段を順に呼ぶ |
+| `predef-ncc2.h` | ncc2 が前もって定義するマクロ。`ncc1` と同じく GCC 4.6.4 と名乗る。`__OPTIMIZE__` は定義しない |
 | `libc30` | libc29 を psABI で組める形にしたもの。可変長引数・`alloca`・`offsetof` は処理系の組込みを使い，起動と syscall の入口は `.s` で書く。C++ から使えるように原型に `const` を付け，見出しを `extern "C"` で包む。FILE は 4 KiB の緩衝を持ち，`exit` と `spawn` の前に出す。割付けは `app30.lds` |
 | `libsf1` | 浮動小数点の実行時 (`__adddf3`・`__muldf3`・`__fixdfsi` など。`float` と `double`)。ncc2 はその呼出しを出す。算法は `sf1.h` に 1 つだけ置き，ncc2 の定数の畳込みと共用する |
-| `cxxrt1` | C++ の実行時と header (stage017-gcc7.md 4 章) |
+| `cxxrt1` | C++ の実行時と header (stage017-gcc7.md 4 章)。実行時は符号化した名前を直に綴った C で書く。`std::sort` は安定な並べ替えにし，比べて等しい要素の順が処理系に依らないようにする |
 
 kernel32 は 0x8600_0000 以上に置く ELF を読むので，psABI で組んだ実行形式はカーネルを変えずに走る。`ld18` の前置部が持つ起動と syscall の入口だけを `libc30` の側に持つ。
 
@@ -108,11 +109,11 @@ ncc2 の中では，浮動小数点の値をビット列として整数と同じ
 
 ## 6. 段取り
 
-生成器は 28 個あり，C++ の単位は 56 (ほかに C が 22) である。C++ に固有の形が書かれた場所の数で並べ，少ない順に組む。
+生成器は 28 個あり，C++ の単位は 56 (ほかに C が 25) である。C++ に固有の形が書かれた場所の数で並べ，少ない順に組む。
 
 | 段 | 足すもの | 走らせる生成器 |
 |---|---|---|
-| G0 | 土台。`ncc2` を複製し C の一致を確かめる。浮動小数点，`libc30`，`libsf1`，`nxx`。C の単位 22 を訳す | - |
+| G0 | 土台。`ncc2` を複製し C の一致を確かめる。浮動小数点，`libc30`，`libsf1`，`cxxrt1`。GCC を stone の libc で configure し，C の単位 25 を訳す (host では glibc から取る `getopt`・`fnmatch` を含む) | - |
 | G1 | クラスを使わない C++。記号の名前，`bool`，`extern "C"`，`for` と条件の中の宣言。使われないテンプレートの読み飛ばし | gengenrtl・genchecksum・gencheck・genmodes・genhooks (5) |
 | G2 | クラス，構築子と解体子，参照，多重定義，継承と仮想関数 | gengtype (1) |
 | G3 | クラステンプレートと関数テンプレート，特殊化，COMDAT (`nas2`・`nld2`) | genconstants・genenums・genmddeps (3) |
