@@ -24,6 +24,8 @@
 #                        同じように走らせて比べられる
 #   gen20.sh stage3      boot で作った cc1 と cc1plus を stone の OS の上で走らせ，自分自身の
 #                        単位をすべて訳して .o を比べる。途中から続けられる
+#   gen20.sh src [<gcc7 からの相対のソース>...]
+#                        boot で作った cc1plus に，stone の OS の上で前処理から訳させる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -674,6 +676,59 @@ stage3() {
     [ "$n" -gt 0 ] && [ "$ok" = "$n" ]
 }
 
+# C++ の単位 $1 (ソースの経路) を前処理から訳す cc1plus の命令行 (出力は除く)。経路は
+# リポジトリからの相対にする。host と stone の OS で同じ階層に置き，__FILE__ を
+# 使う診断の文字列も同じにするためである
+src_cmd() {
+    w=${work#"$repo_root"/} x=${ext#"$repo_root"/} v=${src#"$repo_root"/}
+    c=${cxx#"$repo_root"/} l=${libc#"$repo_root"/}
+    case "$1" in
+    */libcpp/*) inc="-I$w/libcpp -I$v/libcpp -I$v/include -I$v/libcpp/include" ;;
+    *) inc="-DIN_GCC -DCROSS_DIRECTORY_STRUCTURE -I$w/gcc -I$v/gcc -I$v/include
+        -I$v/libcpp/include -I$w/gmp -I$x/mpfr/src -I$x/mpc/src
+        -I$v/libdecnumber -I$v/libdecnumber/dpd -I$w/libdecnumber
+        -I$v/libbacktrace -I$w/libbacktrace -I$v/zlib" ;;
+    esac
+    # shellcheck disable=SC2086
+    echo "cc1plus -quiet -march=rv32ima -O2 -w -fno-common -std=gnu++98 -fno-exceptions -fno-rtti" \
+        "-fno-asynchronous-unwind-tables -fpermissive -nostdinc -DHAVE_CONFIG_H" \
+        $inc "-isystem $c -isystem $l $1"
+}
+
+# GCC で訳した cc1plus ($work/bin/cc1plus.gcc) に，stone の OS の上で前処理もさせる。
+# 引数は GCC のソース (docs/external/gcc7 からの相対)。読む見出しは host の cc1plus の
+# -MD で調べて同じ階層に置く。.s を host の cc1plus のものとバイト単位で比べる
+src_same() {
+    [ $# -gt 0 ] || set -- gcc/vec.c gcc/cfg.c gcc/recog.c gcc/cp/lex.c libcpp/lex.c libcpp/macro.c
+    d="$work/srcrun"
+    rm -rf "$d"
+    mkdir -p "$d/root" "$d/host"
+    cp "$work/bin/cc1plus.gcc" "$d/root/cc1plus"
+    : > "$d/deps"
+    for u in "$@"; do
+        b=$(echo "${u%.c}" | tr / _)
+        f="${src#"$repo_root"/}/$u"
+        # shellcheck disable=SC2046
+        PATH="$ref/obj/gcc:$PATH" $(src_cmd "$f") -MD "$d/$b.d" -o "$d/host/$b.s" \
+            || die "host の cc1plus が訳せない: $u"
+        sed 's/^[^ ]*://; s/\\$//' "$d/$b.d" | tr ' ' '\n' | grep . >> "$d/deps"
+        echo "$(src_cmd "$f") -o $b.s"
+        echo "echo \"rc $b \$?\""
+    done > "$d/root/go.sh"
+    sort -u "$d/deps" | while read -r f; do
+        mkdir -p "$d/root/$(dirname "$f")"
+        cp "$f" "$d/root/$f"
+    done
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_MAXENT=4096 sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    for f in "$d"/host/*.s; do
+        if cmp -s "$f" "$d/out/${f##*/}"; then n=$((n + 1)); else echo "FAIL  src ${f##*/}"; rc=1; fi
+    done
+    [ $rc = 0 ] || tail -5 "$d/out.console"
+    echo "src: $n / $# 個の .s が一致 (読んだファイル $(sort -u "$d/deps" | grep -c .) 個)"
+    return $rc
+}
+
 # 生成器 $1 (build/genX) を結合する。先に objs c と objs cxx が要る
 link() {
     mkdir -p "$work/bin"
@@ -876,6 +931,7 @@ gccobj1) gccobj1 "$@" ;;
 boot) boot ;;
 boot-link) boot_link ;;
 stage3) stage3 ;;
+src) src_same "$@" ;;
 stage3-batch) stage3_batch "$1" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
@@ -896,5 +952,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac
