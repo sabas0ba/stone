@@ -7,7 +7,7 @@
 #   gen20.sh objs <c|cxx>    その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
-#   gen20.sh run <genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
+#   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
 #                        gcc で組んだものと比べる
@@ -36,6 +36,12 @@ cxx="$repo_root/stage020/cxxrt1/include"
 h="$repo_root/tmp/ncc2/host"
 HOSTCC=${HOSTCC:-gcc}
 jobs=${STONE_GEN20_JOBS:-$(nproc)}
+
+run_jobs=${STONE_GEN20_RUN_JOBS:-2}     # 同時に動かす QEMU の数
+all_gens='gengenrtl genchecksum genhooks gengtype gencheck genmodes genconstants
+    genenums genmddeps gencfn-macros genmatch genattr genattr-common gencodes
+    genconditions gencondmd genconfig genemit genextract genflags genopinit
+    genoutput genpeep genpreds gentarget-def genattrtab genautomata genrecog'
 
 die() { echo "gen20.sh: $*" >&2; exit 1; }
 
@@ -197,6 +203,25 @@ runs() {
     genmddeps) echo "mddeps.mk $md" ;;
     genconstants) echo "insn-constants.h $md" ;;
     genenums) echo "insn-enums.c $md" ;;
+    genconditions) echo "gencondmd.c $md" ;;
+    gencondmd) echo 'insn-conditions.md' ;;
+    genattr | genattr-common | gencodes | genconfig | genflags | gentarget-def)
+        echo "insn-${1#gen}.h $md insn-conditions.md" ;;
+    genemit | genextract | genoutput | genpeep | genautomata | genrecog)
+        echo "insn-${1#gen}.c $md insn-conditions.md" ;;
+    genpreds)
+        echo "insn-preds.c $md"
+        echo "tm-preds.h -h $md"
+        echo "tm-constrs.h -c $md" ;;
+    genopinit) echo "- $md insn-conditions.md -hinsn-opinit.h -cinsn-opinit.c" ;;
+    genattrtab)
+        echo "- $md insn-conditions.md -Ainsn-attrtab.c -Dinsn-dfatab.c -Linsn-latencytab.c" ;;
+    gencfn-macros)
+        echo 'case-cfn-macros.h -c'
+        echo 'cfn-operators.pd -o' ;;
+    genmatch)
+        echo 'gimple-match.c --gimple s/gcc/match.pd'
+        echo 'generic-match.c --generic s/gcc/match.pd' ;;
     *) die "走らせ方を決めていない生成器: $1" ;;
     esac
 }
@@ -217,12 +242,52 @@ inputs() {
         grep '^[^s[][^/]*$' "$2/gtyp-input.list" | sort -u | while read -r f; do
             cp "$work/gcc/$f" "$2/"
         done ;;
-    genmddeps | genconstants | genenums)
+    genmatch)
+        mkdir -p "$2/s/gcc"
+        cp "$src/gcc/match.pd" "$2/s/gcc/"
+        cp "$ref/obj/gcc/cfn-operators.pd" "$2/" ;;
+    gengenrtl | gencheck | genmodes | gencondmd | gencfn-macros) ;;
+    gen*)
         # 機械の記述 (*.md) を，元の木と同じ配置で s/ に写す
+        cp "$ref/obj/gcc/insn-conditions.md" "$2/"
         mkdir -p "$2/s/gcc/config/riscv"
         cp "$src/gcc/common.md" "$2/s/gcc/"
         cp "$src"/gcc/config/riscv/*.md "$2/s/gcc/config/riscv/" ;;
     esac
+}
+
+# host の基準の置き場。HOST_WIDE_INT の定数を C の字面で書き出す生成器は，接尾
+# (L か LL) が host の long の幅に依る。その生成器だけは，int64_t を long としない
+# stone と同じ設定 (INT64_T_IS_LONG 無し) で，C++ の単位を host の g++ で組み直す
+host_bin() {
+    g=$1
+    case "$g" in
+    genrecog) ;;
+    *) echo "$ref/obj/gcc/build"; return ;;
+    esac
+    r="$work/refll/$g"
+    rm -rf "$r"
+    mkdir -p "$r/obj"
+    printf '#include "bconfig.h"\n#undef INT64_T_IS_LONG\n' > "$r/ll.h"
+    awk -v p="build/$g" '$1 == p && $2 == "cxx" { print $3 }' "$ref/units.txt" > "$r/units"
+    while read -r o; do
+        nr=$(awk -v o="$o" '$2 == o { print $4; exit }' "$ref/compiles.txt")
+        [ -n "$nr" ] || die "host の命令行が無い: $o"
+        # 記録した命令行の出力先だけを替え，見出しを足す
+        eval "set -- $(sed -n "${nr}p" "$ref/cmds.txt" | cut -f3)"
+        prev=
+        for a in "$@"; do
+            shift
+            if [ "$prev" = -o ]; then a="$r/obj/$(echo "$o" | tr / _)"; fi
+            prev=$a
+            set -- "$@" "$a"
+        done
+        (cd "$ref/obj/gcc" && g++ -std=gnu++98 -include "$r/ll.h" "$@") \
+            || die "host で組めない: $o"
+    done < "$r/units"
+    g++ -no-pie -o "$r/$g" "$r"/obj/*.o "$(echo "$ref"/obj/build-*/libiberty/libiberty.a)" \
+        || die "host で結合できない: $g"
+    echo "$r"
 }
 
 # 生成器を stone の OS の上で走らせ，host の g++ で組んだものの出力と比べる
@@ -239,7 +304,9 @@ run() {
         if [ "$o" = - ]; then echo "$g $args"; else echo "$g $args > $o"; fi
         echo "echo \"rc $o \$?\""
     done > "$d/root/go.sh"
-    (cd "$d/host" && sed "s|^$g |$ref/obj/gcc/build/$g |" ../root/go.sh | sh > ../host.console)
+    # 名前だけで呼ぶ (argv[0] を出力に書く生成器がある)
+    hb=$(host_bin "$g")
+    (cd "$d/host" && PATH="$hb:$PATH" sh ../root/go.sh > ../host.console 2>&1)
     OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0
     cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $g: 終了コードか端末の出力が違う"; rc=1; }
@@ -293,9 +360,22 @@ objs) objs "$1" ;;
 iberty) iberty ;;
 link) link "$1" ;;
 run)
+    # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
+    [ "$*" = all ] && set -- $all_gens
+    mkdir -p "$work/run"
+    # 前の結果を残さない (途中で止まった時に，古い合格を数えないため)
+    for g in "$@"; do rm -f "$work/run/$g.ok" "$work/run/$g.log"; done
+    printf '%s\n' "$@" | xargs -P "$run_jobs" -n 1 sh tools/gen20.sh run1 || true
     rc=0
-    for g in "$@"; do run "$g" || rc=1; done
+    for g in "$@"; do
+        cat "$work/run/$g.log" || true
+        [ -e "$work/run/$g.ok" ] && echo "PASS  $g" || rc=1
+    done
     exit $rc
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | link <build/genX> | run <genX>... | iberty}" >&2; exit 2 ;;
+run1)
+    rm -f "$work/run/$1.ok"
+    if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
+    ;;
+*) echo "usage: gen20.sh {config | units <c|cxx> | objs <c|cxx> | link <build/genX> | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac

@@ -239,7 +239,7 @@ else
     echo "skip ホストの g++ が無い (HOSTCXX)。**この節は検査していない**"
 fi
 
-section "ncc2: C++ (docs/stage020-cxx.md 6 章の G1〜G3)"
+section "ncc2: C++ (docs/stage020-cxx.md 6 章)"
 
 # 試験の C++ と期待は，ホストの g++ があれば組んで比べる。ncc2 は stone の
 # ものとホスト版が同じ .s を出すことを上で見ているので，ホスト版を使う
@@ -269,7 +269,7 @@ else
     echo "skip ホストの g++ が無い (HOSTCXX)。**この節は検査していない**"
 fi
 
-section "GCC 7.5.0 の libiberty (docs/stage020-cxx.md 6 章の G0)"
+section "GCC 7.5.0 の libiberty と生成器 (docs/stage020-cxx.md 6 章)"
 
 if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
     sh tools/gen20.sh config > "$out/gen.log" 2>&1
@@ -280,15 +280,12 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
     r=$?
     [ $r -eq 0 ] || head -20 "$out/iberty.log"
     report $r "run: 組んだ libiberty が stone の OS の上でホストと同じ結果を出す"
-    # まだ訳せない単位が残るので，終了コードは見ず，要る単位の結合で確かめる
-    sh tools/gen20.sh objs cxx > "$out/objs-cxx.txt" 2>&1 || true
-    echo "   訳せた C++ の単位: $(grep -c '	ok	' "$out/objs-cxx.txt") / $(grep -c . "$out/objs-cxx.txt")"
-    sh tools/gen20.sh run gengenrtl genchecksum genhooks gengtype \
-        gencheck genmodes genconstants genenums genmddeps \
-        > "$out/gens.log" 2>&1
+    sh tools/gen20.sh objs cxx > "$out/objs-cxx.txt" 2>&1
+    report $? "objs: 生成器が使う C++ の単位 $(grep -c . "$out/objs-cxx.txt") 個を ncc2 で訳す"
+    sh tools/gen20.sh run all > "$out/gens.log" 2>&1
     r=$?
     sed 's/^/   /' "$out/gens.log"
-    report $r "gen: 生成器を stone の OS で走らせた出力が，ホストの g++ で組んだものと一致する"
+    report $r "gen: 生成器 $(grep -c '^PASS' "$out/gens.log") / 28 個を stone の OS で走らせた出力が，ホストの g++ で組んだものと一致する"
 else
     echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
 fi

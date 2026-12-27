@@ -305,6 +305,7 @@ static int parse_targs(long i, long *end, struct targ *out)
     long save = tp;
     int n = 0, savegt = nogt;
     struct sym *s;
+    struct scope *savesc = declscope;   /* 実引数の型の宣言子が書き換える */
     goto_tok(i);
     expect_p('<');
     nogt = 1;
@@ -341,6 +342,7 @@ static int parse_targs(long i, long *end, struct targ *out)
             break;
     }
     nogt = savegt;
+    declscope = savesc;
     expect_p('>');
     *end = tp;
     goto_tok(save);
@@ -886,10 +888,10 @@ static struct sym *fn_inst(struct tmpl *t, struct targ *a, int try_)
     if (ft->kind != TY_FUNC)
         perr("関数テンプレートの具体化が関数でない");
     if (t->cls) {
-        s = new_method(t->cls, t->name, ft, ds.sclass == SC_STATIC, 0);
+        s = new_method(t->cls, t->name, ft, d->isstatic, 0);
         s->isctor = d->special == 1;
         s->isconv = d->special == 3;
-        s->isexplicit = ds.isexplicit;
+        s->isexplicit = d->isexplicit;
     } else
         s = plain_fn(t, ft);
     s->at = ds.at;
@@ -1041,6 +1043,16 @@ static struct sym *deduce_fntype(struct tmpl *t, struct targ *ea, int ne, struct
             : !sametype(p->ty, q->ty, 1))
             return 0;
     if (p || q || !complete_targs(t, a, t->def->np))
+        return 0;
+    return fn_inst(t, a, 1);
+}
+
+/* 変換関数のテンプレート t の，型 to へ変えるための具体化。無ければ 0 */
+static struct sym *deduce_conv(struct tmpl *t, struct type *to)
+{
+    struct targ a[MAXTARG];
+    memset(a, 0, sizeof a);
+    if (!unify(unqual(t->def->ret), unqual(to), a) || !complete_targs(t, a, t->def->np))
         return 0;
     return fn_inst(t, a, 1);
 }
@@ -1507,6 +1519,11 @@ static void read_pattern(struct tdecl *d, long paren, struct scope *sc)
         goto_tok(paren + 1);
         d->params = param_list(&d->variadic, &proto);
         d->ret = &ty_void;
+        if (d->special == 3) {
+            goto_tok(d->npos + 1);
+            d->ret = conv_type();
+            goto_tok(paren);
+        }
     } else {
         struct dspec ds;
         struct name *n;
@@ -1595,7 +1612,7 @@ static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *c
     struct sym *s;
     struct name *n;
     struct tmpl *t = 0;
-    long chain, paren;
+    long chain, paren, end;
     curscope = d->psc;
     d->pos = tp;
     paren = scan_decl(d, &chain, cls);
@@ -1603,14 +1620,18 @@ static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *c
     curscope = save;
     if (chain != d->npos) {
         /* 修飾された名前: クラスの外の定義 */
-        long end = chain + 1, e2;
+        long e2;
         struct sym *x = lookup(toks[chain].id, 0);
+        end = chain + 1;
         while (x && x->kind == SY_NAMESPACE && toks[end].kind == T_PUNCT
                && toks[end].punct == P_SCOPE) {
             chain = end + 1;
             end = chain + 1;
-            x = lookup_ns(x->nsscope, toks[chain].id, 0);
+            sc = x->nsscope;
+            x = lookup_ns(sc, toks[chain].id, 0);
         }
+        if (chain == d->npos)
+            goto found;             /* 名前空間の関数 */
         if (x && x->kind == SY_TEMPLATE && x->tmpl && x->tmpl->isclass) {
             struct targ a[MAXTARG];
             curscope = h1->psc;
@@ -1636,9 +1657,15 @@ static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *c
             error_tok(&toks[chain], "テンプレートの宣言の修飾が読めない", toks[chain].id->s);
         sc = x->ty->sd->sc;
     }
+found:
     if (d->isvar)
         perr("変数のテンプレートは扱わない");
     read_pattern(d, paren, sc != save ? sc : 0);
+    for (end = d->pos; end < d->npos; end++)
+        if (toks[end].kind == T_KW) {
+            d->isstatic |= toks[end].id->kw == K_STATIC;
+            d->isexplicit |= toks[end].id->kw == K_EXPLICIT;
+        }
     if (sc != save)
         d->lex = sc;
     for (s = n->decls; s; s = s->ndecl) {
@@ -1658,6 +1685,8 @@ static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *c
     if (t) {
         struct param *p, *q;
         merge_tparams(d, t->def);
+        d->isstatic |= t->def->isstatic;
+        d->isexplicit |= t->def->isexplicit;
         for (p = d->params, q = t->def->params; p && q; p = p->next, q = q->next)
             if (!p->defpos) {
                 p->defpos = q->defpos;
@@ -1671,6 +1700,11 @@ static void function_template(struct tdecl *h1, struct tdecl *h2, struct type *c
         new_template(sc, n, 0, d);
     if (cls && d->special == 1)
         cls->sd->userctor = 1;
+    if (cls && d->special == 3) {
+        s = lookup_in(sc, n, 0);
+        s->nextconv = cls->sd->convs;
+        cls->sd->convs = s;
+    }
     goto_tok(d->pos);
     skip_decl_rest();
 }

@@ -59,6 +59,8 @@
 #ifndef _SYS_STAT_H
 #define _SYS_STAT_H
 
+#include <sys/types.h>          /* off_t */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -95,7 +97,7 @@ typedef long time_t;
 #define S_ISSOCK(m) (0)
 
 struct stat {
-  long st_size;                 /* 長さ (バイト) */
+  off_t st_size;                /* 長さ (バイト) */
   unsigned st_mtlo;             /* 更新時刻 (ns) の下位 32 bit */
   unsigned st_mthi;             /* 同 上位 32 bit */
   int st_type;                  /* S_TYPE_DIR か S_TYPE_REG */
