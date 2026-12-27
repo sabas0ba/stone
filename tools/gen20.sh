@@ -175,6 +175,8 @@ link() {
 # 生成器ごとの走らせ方 (GCC の Makefile と同じ引数)。1 行が 1 回の走行で，
 # 「出力の名前 引数...」。出力の名前が - なら，生成器が自分でファイルを作る。
 # 入力のファイルは inputs が根に写す
+md='s/gcc/common.md s/gcc/config/riscv/riscv.md'   # Makefile の md_file
+
 runs() {
     case "$1" in
     gengenrtl) echo 'genrtl.h' ;;
@@ -188,6 +190,13 @@ runs() {
     gengtype)
         echo '- -S s/gcc -I gtyp-input.list -w gtype.state'
         echo '- -r gtype.state' ;;
+    genmodes)
+        echo 'insn-modes.c'
+        echo 'insn-modes.h -h'
+        echo 'min-insn-modes.c -m' ;;
+    genmddeps) echo "mddeps.mk $md" ;;
+    genconstants) echo "insn-constants.h $md" ;;
+    genenums) echo "insn-enums.c $md" ;;
     *) die "走らせ方を決めていない生成器: $1" ;;
     esac
 }
@@ -208,6 +217,11 @@ inputs() {
         grep '^[^s[][^/]*$' "$2/gtyp-input.list" | sort -u | while read -r f; do
             cp "$work/gcc/$f" "$2/"
         done ;;
+    genmddeps | genconstants | genenums)
+        # 機械の記述 (*.md) を，元の木と同じ配置で s/ に写す
+        mkdir -p "$2/s/gcc/config/riscv"
+        cp "$src/gcc/common.md" "$2/s/gcc/"
+        cp "$src"/gcc/config/riscv/*.md "$2/s/gcc/config/riscv/" ;;
     esac
 }
 

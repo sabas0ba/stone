@@ -113,6 +113,7 @@ static struct sym *lookup_class(struct type *t, struct name *n, i64 *off, struct
     struct sym *s;
     struct base *b;
     i64 o;
+    iscomplete(t);
     if (!t->sd->sc)
         return 0;
     s = lookup_in(t->sd->sc, n, 0);
@@ -140,6 +141,7 @@ static int derives(struct type *d, struct type *b, i64 *off)
         *off = 0;
         return 1;
     }
+    iscomplete(d);
     for (p = d->sd->bases; p; p = p->next)
         if (derives(p->ty, b, &o)) {
             *off = p->off + o;
@@ -154,6 +156,7 @@ static int derive_depth(struct type *d, struct type *b)
     struct base *p;
     if (d->sd == b->sd)
         return 0;
+    iscomplete(d);
     for (p = d->sd->bases; p; p = p->next) {
         int k = derive_depth(p->ty, b);
         if (k >= 0)
@@ -256,7 +259,7 @@ static struct node *member_of(struct node *obj, struct sym *s, struct type *in, 
             n->ty = qualify(t, obj->ty->qual);
         return n;
     }
-    case SY_FUNC:
+    case SY_FUNC: case SY_TEMPLATE:
         n = mknode(N_OVL, &ty_void);
         n->sym = s;
         n->a = subobject(obj, in, off);
@@ -290,7 +293,7 @@ static struct node *cxx_member(struct node *obj)
         expect_p(')');
         return mkvoid(obj);
     }
-    if (!ot->sd->complete)
+    if (!iscomplete(ot))
         perr("不完全なクラスのメンバを引いた");
     if (accept_p('~')) {
         advance();
@@ -340,7 +343,7 @@ static struct node *implicit_member(struct sym *s, int isq)
         obj = 0;                /* 入れ子のクラスから見た外のクラスのメンバ */
     if (!obj) {
         struct node *n;
-        if (s->kind != SY_FUNC)
+        if (!isfnsym(s))
             error_tok(tok(), "オブジェクトの無いメンバの使用", s->name->s);
         n = mknode(N_OVL, &ty_void);
         n->sym = s;
@@ -390,13 +393,13 @@ static i64 elemcount(struct type *t)
 static int has_dtor(struct type *t)
 {
     t = elemtype(t);
-    return isclassy(t) && t->sd->ntdtor;
+    return isclassy(t) && (iscomplete(t), t->sd->ntdtor);
 }
 
 /* 引数を渡す・返す時に，番地で扱う型か (Itanium C++ ABI 3.1.1) */
 static int nontrivial(struct type *t)
 {
-    return isclassy(t) && (t->sd->ntcopy || t->sd->ntdtor);
+    return isclassy(t) && (iscomplete(t), t->sd->ntcopy || t->sd->ntdtor);
 }
 
 static struct sym *special(struct type *t, int which);
@@ -554,7 +557,7 @@ static struct node *construct(struct node *lv, struct node **av, int n, int copy
     struct node *set, *c, *a;
     struct sym *s;
     i64 off;
-    if (!t->sd->complete)
+    if (!iscomplete(t))
         perr("不完全なクラスのオブジェクトを作った");
     if (n == 1 && isclassy(av[0]->ty) && derives(av[0]->ty, t, &off)) {
         a = av[0];
@@ -619,7 +622,7 @@ static struct node *default_construct(struct node *lv)
 {
     struct type *t = lv->ty, *e = elemtype(t);
     struct sym *s;
-    if (!isclassy(e) || (!e->sd->ntctor && !e->sd->userctor))
+    if (!isclassy(e) || !iscomplete(e) || (!e->sd->ntctor && !e->sd->userctor))
         return 0;
     if (t->kind != TY_ARRAY)
         return construct(lv, 0, 0, 0);
@@ -679,16 +682,17 @@ static struct node *call_conversion(struct node *e, struct sym *s)
 static int converting_ctor(struct node *a, struct type *t)
 {
     struct node *set;
-    struct sym *s;
+    struct sym *s, *f;
     int r[MAXARG], best = -1;
-    if (!t->sd->complete || !t->sd->userctor)
+    if (!iscomplete(t) || !t->sd->userctor)
         return -1;
     set = ctor_set(t);
     if (!set)
         return -1;
     userconv++;                 /* 利用者定義の変換は 1 回だけ */
-    for (s = next_overload(set->sym, 0); s; s = next_overload(set->sym, s)) {
-        if (s->isexplicit || !viable(s, &a, 1, r))
+    for (f = next_overload(set->sym, 0); f; f = next_overload(set->sym, f)) {
+        s = f->kind == SY_TEMPLATE ? deduce_call(f->tmpl, 0, 0, &a, 1) : f;
+        if (!s || s->isexplicit || !viable(s, &a, 1, r))
             continue;
         if (best < 0 || r[0] < best)
             best = r[0];
@@ -728,7 +732,7 @@ static struct node *alloc_fn(struct type *t, const char *opname, int global)
     i64 off;
     struct type *in;
     struct node *o;
-    if (!global && isclassy(t) && t->sd->complete)
+    if (!global && isclassy(t) && iscomplete(t))
         s = lookup_class(t, n, &off, &in);
     if (!s)
         s = lookup_in(globscope, n, 0);
@@ -889,7 +893,7 @@ static struct node *delete_expr(int global)
         av[0] = voidptr(binop(N_SUB, mkcast(mkvar(tmp), ptrto(&ty_uchar)),
                               mknum(cookie, &ty_int)));
     } else {
-        d = isarray || !isclassy(t) || !t->sd->complete ? 0 : call_dtor(lv, 0);
+        d = isarray || !isclassy(t) || !iscomplete(t) ? 0 : call_dtor(lv, 0);
         av[0] = voidptr(mkvar(tmp));
         if (d && !global && special(t, SP_DTOR)->isvirt) {
             /* 仮想の解体子: 解体と返却をまとめた関数 (表の次の欄) を呼ぶ */
@@ -915,7 +919,9 @@ guard:
 
 /* ==== コンパイラが作るメンバ関数 ==== */
 
-static struct sym *new_method(struct type *c, struct name *n, struct type *ft, int isstatic)
+/* visible でなければ名前から引けない (テンプレートの具体化) */
+static struct sym *new_method(struct type *c, struct name *n, struct type *ft, int isstatic,
+                              int visible)
 {
     struct sym *s = xmalloc(sizeof(struct sym));
     s->name = n;
@@ -924,8 +930,11 @@ static struct sym *new_method(struct type *c, struct name *n, struct type *ft, i
     s->cls = c;
     s->isstaticmem = isstatic;
     s->sc = c->sd->sc;
-    s->ndecl = n->decls;
-    n->decls = s;
+    s->ord = ++declord;
+    if (visible) {
+        s->ndecl = n->decls;
+        n->decls = s;
+    }
     s->scopenext = s->sc->syms;
     s->sc->syms = s;
     s->file = curfile;
@@ -1010,7 +1019,7 @@ static struct sym *special(struct type *t, int which)
             ft->base = refto(c);
     }
     s = new_method(c, which == SP_DTOR ? dtorname() : which == SP_ASSIGN
-                   ? intern("operator=", 9) : ctorname(), ft, 0);
+                   ? intern("operator=", 9) : ctorname(), ft, 0, 1);
     s->isctor = which == SP_CTOR || which == SP_COPY;
     s->isdtor = which == SP_DTOR;
     s->isinline = 1;
@@ -1273,6 +1282,8 @@ static int finish_vtable(struct type *c)
     struct sym *s;
     struct ient **tail;
     int i;
+    if (sd->keyfn && from_template(c))
+        sd->keyfn = 0;          /* 使った単位がそれぞれ出す */
     if (sd->keyfn && !sd->keyfn->defined)
         return 0;
     if (!sd->keyfn && !(sd->vtsym && sd->vtsym->referenced))
