@@ -682,7 +682,7 @@ gcc_conf() {
     # 訳すものではなく configure と config.status が読むものなので，ほかの機種は要らない
     (cd "$src" && find gcc -type f \( -name '*.[ch]' -o -name '*.in' -o -name '*.opt' -o -name '*.def' \
         -o -name '*.awk' -o -name '*.md' -o -name 't-*' -o -name '*.sh' -o -name configure \
-        -o -name 'config.*' -o -name '*.pd' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
+        -o -name 'config.*' -o -name '*.pd' -o -name '*.l' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
         ! -path '*/testsuite/*' ! -path '*/po/*' \
         \( ! -path '*/ada/*' -o -path '*/ada/gcc-interface/*' \) \
         \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
