@@ -323,7 +323,9 @@ if [ -n "$hostcc" ]; then
     sh tools/mk22.sh check-host "$out/mk22" > "$out/mk22h.log" 2>&1
     report $? "host: mk22 が C89 で警告なしに組め，mk21 の試験と，接尾辞規則・vpath・中間のファイルの試験が GNU make と同じ出力を出す"
     sh tools/mk22.sh stone "$out/mk22s" tmp/build/mk22 tmp/build/sh7 > "$out/mk22s.log" 2>&1
-    report $? "stone: stone で組んだ mk22 と sh7 が stone の OS の上で同じ出力を出す"
+    r=$?
+    [ $r -eq 0 ] || tail -25 "$out/mk22s.log"
+    report $r "stone: stone で組んだ mk22 と sh7 が stone の OS の上で同じ出力を出す"
     if [ -f "$out/sh7/conf/mpc/dash/Makefile" ]; then
         sh tools/mk22.sh parts "$out/sh7/conf" > "$out/mk22p.log" 2>&1
         r=$?
@@ -435,6 +437,10 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
             grep '^FAIL' "$out/$k.log" | head -10
             report $r "$(tail -1 "$out/$k.log")"
         done
+        sh tools/gen20.sh parts-self libcpp libdecnumber libbacktrace zlib > "$out/parts.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/parts.log"
+        report $r "parts: 据え付けた gcc と stone のシェル・make で，libcpp・libdecnumber・libbacktrace・zlib を組む"
         sh tools/gen20.sh stage3 > "$out/stage3.log" 2>&1
         r=$?
         grep '^FAIL' "$out/stage3.log" | head -10
