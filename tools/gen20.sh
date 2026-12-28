@@ -680,10 +680,10 @@ gcc_conf() {
         \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
     while read -r f; do
         mkdir -p "$d/root/w/s/$(dirname "$f")"
-        cp "$src/$f" "$d/root/w/s/$f"
+        cp -p "$src/$f" "$d/root/w/s/$f"
     done < "$d/files"
     for f in config.sub config.guess depcomp install-sh missing mkinstalldirs move-if-change include; do
-        cp -r "$src/$f" "$d/root/w/s/"
+        cp -a "$src/$f" "$d/root/w/s/"
     done
     cp "$work/gmp/gmp.h" "$ext/mpfr/src/mpfr.h" "$ext/mpc/src/mpc.h" "$d/root/g/"
     cat > "$d/root/all.sh" <<'EOF'
@@ -785,17 +785,18 @@ part_self() {
     mkdir -p "$d/root/w/b" "$d/root/w/s"
     t=riscv32-unknown-elf x='' mk=''
     host="--host=$t --target=$t"
+    # 更新時刻も写す。配布物の生成済みのファイルを make が作り直さないようにする
     case "$1" in
     gmp | mpfr | mpc)
         # GCC の最上位の Makefile が渡すものと同じ
-        cp -r "$repo_root/docs/external/$1" "$d/root/w/s/$1"
+        cp -a "$repo_root/docs/external/$1/." "$d/root/w/s/$1"
         host="--host=none-unknown-elf --target=none-unknown-elf"
         [ "$1" != gmp ] || mk="AM_CFLAGS=-DNO_ASM"
         ;;
     *)
-        cp -r "$src/include" "$src/$1" "$d/root/w/s/"
+        cp -a "$src/include" "$src/$1" "$d/root/w/s/"
         find "$src" -maxdepth 1 -type f ! -name 'ChangeLog*' ! -name 'configure*' ! -name 'Makefile*' \
-            ! -name '*.tar*' -size -400k -exec cp '{}' "$d/root/w/s/" ';'
+            ! -name '*.tar*' -size -400k -exec cp -p '{}' "$d/root/w/s/" ';'
         ;;
     esac
     rm -rf "$d/root/w/s/$1"/po "$d/root/w/s/$1"/ChangeLog* "$d/root/w/s/$1"/testsuite \
