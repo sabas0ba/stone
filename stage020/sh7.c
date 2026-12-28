@@ -5904,6 +5904,10 @@ static int t_chmod(int ac, char **av) {
     if (av[1][0] >= '0' && av[1][0] <= '7'
         && strspn(av[1], "01234567") == strlen(av[1]))
       if (chmod(av[i], (mode_t)strtol(av[1], 0, 8)) < 0) st = 1;
+    if (strcmp(av[1], "+x") == 0 || strcmp(av[1], "a+x") == 0) {
+      struct stat sb;
+      if (stat(av[i], &sb) < 0 || chmod(av[i], (sb.st_mode & 07777) | 0111) < 0) st = 1;
+    }
 #endif
   }
   return st;

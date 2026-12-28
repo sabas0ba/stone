@@ -455,6 +455,10 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         r=$?
         sed 's/^/   /' "$out/parts.log"
         report $r "parts: 据え付けた gcc と stone のシェル・make で，libcpp などの 4 部品と GMP・MPFR・MPC を組む"
+        sh tools/gen20.sh gcc-gen > "$out/gcc-gen.log" 2>&1
+        r=$?
+        grep '^FAIL' "$out/gcc-gen.log" | head -10
+        report $r "$(tail -1 "$out/gcc-gen.log")"
         sh tools/gen20.sh stage3 > "$out/stage3.log" 2>&1
         r=$?
         grep '^FAIL' "$out/stage3.log" | head -10

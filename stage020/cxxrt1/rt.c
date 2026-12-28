@@ -43,6 +43,10 @@ void *_ZnajRKSt9nothrow_t(size_t n, const struct nothrow_t *nt)
 void _ZdlPv(void *p) { free(p); }
 void _ZdaPv(void *p) { free(p); }
 
+/* 大きさ付きの delete。g++ は C++14 からこちらを呼ぶ */
+void _ZdlPvj(void *p, size_t n) { (void)n; free(p); }
+void _ZdaPvj(void *p, size_t n) { (void)n; free(p); }
+
 /* 要素の大きさが es の配列 p の n 個を，前から作り，後ろから壊す (Itanium
  * C++ ABI 3.3.4)。例外が無いので，作りかけの配列を壊すことは無い */
 void __cxa_vec_ctor(char *p, size_t n, size_t es, void (*ctor)(void *), void (*dtor)(void *))

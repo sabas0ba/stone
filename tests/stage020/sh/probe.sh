@@ -40,3 +40,12 @@ exec 7<&0 </dev/null 6>&1
 echo six >&6
 exec 7<&-
 rm -rf d1 d2
+# 作った台本に +x を付け，名前で走らせる (gcc/genmultilib の形)
+cat > again <<\EOF
+#!/bin/sh
+echo "again $1"
+if [ "$1" != 3 ]; then ./again `expr $1 + 1`; fi
+EOF
+chmod +x again
+x=`./again 1`
+echo "[$x]"

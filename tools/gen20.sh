@@ -36,6 +36,7 @@
 #   gen20.sh parts-self <部品>...
 #                        libcpp などを stone の OS の上の configure と make で組み，.o を
 #                        boot のものと比べる
+#   gen20.sh gcc-gen     gcc/ の生成器を stone の OS の上の make で組んで走らせ，出力を比べる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -558,6 +559,12 @@ installed() {
             echo "../$b arg > ../$b.out"
             echo 'cd ..'
         done
+        # 既定の C++14 で訳す
+        cp tests/stage020/gcc/cxx14.cc "$d/root/"
+        "$HOSTCXX" -std=gnu++14 -o "$d/cxx14.host" tests/stage020/gcc/cxx14.cc || die "ホストで組めない: cxx14.cc"
+        "$d/cxx14.host" > "$d/cxx14.want"
+        echo '/usr/local/bin/g++ -O2 -fno-exceptions -fno-rtti -o cxx14 cxx14.cc'
+        echo 'cxx14 > cxx14.out'
     } > "$d/root/go.sh"
     OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=134217728 \
         sh tools/os18.sh run "$d/root" "$d/out"
@@ -675,8 +682,9 @@ gcc_conf() {
     # 訳すものではなく configure と config.status が読むものなので，ほかの機種は要らない
     (cd "$src" && find gcc -type f \( -name '*.[ch]' -o -name '*.in' -o -name '*.opt' -o -name '*.def' \
         -o -name '*.awk' -o -name '*.md' -o -name 't-*' -o -name '*.sh' -o -name configure \
-        -o -name 'config.*' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
-        ! -path '*/testsuite/*' ! -path '*/ada/*' ! -path '*/po/*' \
+        -o -name 'config.*' -o -name '*.pd' -o -name '*.l' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP -o -name genmultilib \) \
+        ! -path '*/testsuite/*' ! -path '*/po/*' \
+        \( ! -path '*/ada/*' -o -path '*/ada/gcc-interface/*' -o -path '*/ada/*.in' \) \
         \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
     while read -r f; do
         mkdir -p "$d/root/w/s/$(dirname "$f")"
@@ -692,7 +700,8 @@ gcc_cv_func_mmap_file=no gcc_cv_func_mmap_anon=no gcc_cv_func_mmap_dev_zero=no
 export PATH CONFIG_SHELL GMPINC gcc_cv_func_mmap_file gcc_cv_func_mmap_anon gcc_cv_func_mmap_dev_zero
 cd /w/b
 t=riscv32-unknown-elf
-/bin/sh ../s/gcc/configure --srcdir=../s/gcc --build=$t --host=$t --target=$t --enable-languages=c,c++ \
+/bin/sh ../s/gcc/configure --srcdir=../s/gcc --build=$t --host=$t --target=$t --enable-languages=c,c++,lto \
+    --disable-multilib --with-arch=rv32imac --with-abi=ilp32 \
     --disable-plugin --disable-nls --disable-shared CFLAGS='-O0 -w' \
     CXXFLAGS='-O0 -w -fpermissive -fno-exceptions -fno-rtti' > conf.log 2>&1
 echo "configure $?"
@@ -700,7 +709,9 @@ EOF
     echo '/bin/sh /all.sh' > "$d/root/boot"
     OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=8192 \
         sh tools/os18.sh run "$d/root" "$d/out"
-    grep '^#define' "$work/gcc/auto-host.h" | LC_ALL=C sort > "$d/want"
+    # 生成器の基準 (tools/gcc7.sh の build) に合わせて lto を足したので，config のものに無い
+    # ENABLE_LTO が増える
+    { grep '^#define' "$work/gcc/auto-host.h"; echo '#define ENABLE_LTO 1'; } | LC_ALL=C sort > "$d/want"
     grep '^#define' "$d/out/w/b/auto-host.h" 2> /dev/null | LC_ALL=C sort > "$d/got"
     if [ "$(cat "$d/out.console")" = 'configure 0' ] && [ -s "$d/want" ] && cmp -s "$d/want" "$d/got"; then
         echo "gcc-conf: 検査 $(grep -c '^checking' "$d/out/w/b/conf.log") 項目が通り，auto-host.h の定義 $(grep -c . "$d/got") 行が基準と一致する"
@@ -710,6 +721,77 @@ EOF
     tail -3 "$d/out/w/b/conf.log"
     echo "FAIL  gcc-conf"
     return 1
+}
+
+# gcc-conf で設定した階層で，生成器とその出力を stone の OS の上の make で作り，host の基準の
+# ものと比べる。libiberty と libcpp の書庫は，autoconf と parts-self が stone の上で組んだもの
+gcc_gen() {
+    c="$work/gccconf" d="$work/gccgen" t=riscv32-unknown-elf
+    [ -s "$c/out/w/b/auto-host.h" ] || die "先に gcc-conf を走らせる"
+    [ -s "$work/autoconf/out/w/b/libiberty.a" ] || die "先に autoconf を走らせる"
+    [ -s "$work/parts/libcpp/out/w/b/libcpp.a" ] || die "先に parts-self libcpp を走らせる"
+    rm -rf "$d"
+    mkdir -p "$d"
+    cp -a "$c/root" "$d/root"
+    sysroot "$d/root"           # gcc-conf の後に変えた書庫も使う
+    rm -rf "$d/root/w/b"
+    cp -a "$c/out/w/b" "$d/root/w/b"
+    mkdir -p "$d/root/w/libcpp" "$d/root/w/libiberty" "$d/root/w/build-$t/libiberty" "$d/root/w/build-$t/libcpp" "$d/root/w/s/libcpp"
+    cp "$work/parts/libcpp/out/w/b/libcpp.a" "$d/root/w/libcpp/"
+    cp "$work/parts/libcpp/out/w/b/libcpp.a" "$d/root/w/build-$t/libcpp/"
+    cp "$work/autoconf/out/w/b/libiberty.a" "$d/root/w/libiberty/"
+    cp "$work/autoconf/out/w/b/libiberty.a" "$d/root/w/build-$t/libiberty/"
+    cp -a "$src/libcpp/include" "$d/root/w/s/libcpp/"
+    cp -a "$src/libdecnumber" "$d/root/w/s/"
+    cat > "$d/root/w/b/gen.mk" <<'EOF'
+include Makefile
+gen_c = insn-attrtab.c insn-automata.c insn-dfatab.c insn-emit.c insn-enums.c insn-extract.c \
+	insn-latencytab.c insn-modes.c min-insn-modes.c insn-opinit.c insn-output.c insn-peep.c \
+	insn-preds.c insn-recog.c gimple-match.c generic-match.c options.c options-save.c
+stone-gen: $(generated_files) $(gen_c)
+	@for f in $(generated_files) $(gen_c); do echo $$f; done > gen.list
+EOF
+    cat > "$d/root/all.sh" <<'EOF'
+PATH=/usr/local/bin:/bin
+export PATH
+cd /w/b
+make -f gen.mk stone-gen > make.log 2>&1
+echo "make $?"
+EOF
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=536870912 OS18_MAXENT=8192 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    b="$d/out/w/b"
+    if [ "$(cat "$d/out.console")" != 'make 0' ]; then
+        head -5 "$d/out.console"
+        tail -5 "$b/make.log"
+        echo "FAIL  gcc-gen"
+        return 1
+    fi
+    gcc_gen_check "$b"
+}
+
+# $1 の gen.list にあるものを host の基準と比べる。違ってよいのは次の 2 つだけである。
+#   - ソースの経路
+#   - insn-recog.c の HOST_WIDE_INT の定数の接尾辞。host では long (L)，32 bit の stone では
+#     long long (LL) になる
+# 中身の無い gt-*.h は gengtype が作らない。両方に無いことを確かめて別に数える
+gcc_gen_check() {
+    n=0 none=0 bad=0
+    LC_ALL=C sort -u "$1/gen.list" > "$1/gen.names"
+    while read -r f; do
+        case "$f" in */s/gcc/*) continue ;; esac
+        if [ ! -e "$1/$f" ] && [ ! -e "$ref/obj/gcc/$f" ]; then
+            case "$f" in gt-*.h) none=$((none + 1)); continue ;; esac
+            [ ! -e "$src/gcc/$f" ] || continue      # 生成物でなく，VPATH で見つかるソース
+        fi
+        n=$((n + 1))
+        x=
+        [ "$f" != insn-recog.c ] || x='s/^\( *case -*[0-9][0-9]*\)L:/\1LL:/; s/\(XWINT (x[0-9]*, 0) [!=]= -*[0-9][0-9]*\)L)/\1LL)/'
+        { sed "s|$src|../s|g; $x" "$ref/obj/gcc/$f" | cmp -s - "$1/$f"; } 2> /dev/null \
+            || { echo "FAIL  $f"; bad=1; }
+    done < "$1/gen.names"
+    [ "$bad" = 0 ] && [ "$n" -gt 0 ] || return 1
+    echo "gcc-gen: 生成器 $(find "$1/build" -name 'gen*' ! -name '*.*' -type f | grep -c .) 個を組んで走らせ，$n 個のファイルが基準と一致する (両方で作られない gt-*.h が $none 個)"
 }
 
 # make の記録 $1 から訳しの命令を取り出し，host の cc1・cc1plus と nas2 で走らせる。ソースは
@@ -1526,6 +1608,8 @@ libgcc-self) libgcc_self ;;
 installed) installed ;;
 autoconf) autoconf ;;
 gcc-conf) gcc_conf ;;
+gcc-gen) gcc_gen ;;
+gcc-gen-check) gcc_gen_check "$work/gccgen/out/w/b" ;;
 part-self) part_self "$1" ;;
 parts-self) parts_self "$@" ;;
 self) self ;;
@@ -1558,5 +1642,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | link-driver | driver | libgcc | libgcc-self | installed | autoconf | gcc-conf | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | link-driver | driver | libgcc | libgcc-self | installed | autoconf | gcc-conf | gcc-gen | parts-self <部品>... | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac

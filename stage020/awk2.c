@@ -416,21 +416,114 @@ static char *recpat[NRE];
 static int recere[NRE];
 static int rechead[NRE];
 
+/* awk では [ ] の中でも \ が逃がしである (POSIX の awk の「Regular Expressions」)。
+ * re2 は [ ] の中の \ を字そのものとみるので，渡す前に表す字へ直す。] と - と ^ は
+ * 置き場で意味が変わるので，字として読まれる場所 (頭と末尾) へ移す。
+ * 知らない逃がしはそのまま残す */
+static char *setesc(char *pat) {
+  char *out;
+  char *q;
+  char *p;
+  int c;
+  int rb;
+  int mi;
+  int ca;
+  char *body;
+  char *set;
+  out = malloc(strlen(pat) * 2 + 8);
+  if (!out) die("out of memory", 0);
+  p = pat;
+  q = out;
+  while (*p) {
+    if (*p == '\\' && p[1]) { *q = *p; q[1] = p[1]; q = q + 2; p = p + 2; continue; }
+    if (*p != '[') { *q = *p; q = q + 1; p = p + 1; continue; }
+    *q = *p;
+    q = q + 1;
+    p = p + 1;
+    set = q;                            /* 否定の ^ があれば，ここには戻らない */
+    if (*p == '^') { *q = *p; q = q + 1; p = p + 1; }
+    rb = 0;
+    mi = 0;
+    ca = 0;
+    if (*p == ']') { rb = 1; p = p + 1; }
+    body = q + 1;                       /* ] の分を 1 字空けておく */
+    q = body;
+    while (*p && *p != ']') {
+      if (p[0] == '[' && p[1] == ':') {
+        while (*p && !(p[0] == ':' && p[1] == ']' && p[-1] != '[')) { *q = *p; q = q + 1; p = p + 1; }
+        if (*p) { *q = ':'; q[1] = ']'; q = q + 2; p = p + 2; }
+        continue;
+      }
+      if (p[0] != '\\' || !p[1]) { *q = *p; q = q + 1; p = p + 1; continue; }
+      c = p[1];
+      if (c == ']') { rb = 1; p = p + 2; continue; }
+      if (c == '-') { mi = 1; p = p + 2; continue; }
+      if (c == '^') { ca = 1; p = p + 2; continue; }
+      if (c == 't') c = '\t';
+      else if (c == 'n') c = '\n';
+      else if (c == 'r') c = '\r';
+      else if (c == 'f') c = '\f';
+      else if (c == 'v') c = '\v';
+      else if (c != '\\' && c != '/' && c != '"') { *q = '\\'; q = q + 1; }
+      *q = (char)c;
+      q = q + 1;
+      p = p + 2;
+    }
+    if (rb) body[-1] = ']';
+    else {
+      memmove(body - 1, body, (size_t)(q - body));
+      q = q - 1;
+    }
+    if (ca && q == set) {
+      /* ほかに字の無い [\^] と [\^\-]。^ を先頭に置けない */
+      if (mi) { *q = '-'; q = q + 1; mi = 0; }
+      else { q[-1] = '\\'; *q = '^'; q = q + 1; if (*p) p = p + 1; continue; }
+    }
+    if (ca) { *q = '^'; q = q + 1; }
+    if (mi) { *q = '-'; q = q + 1; }
+  }
+  *q = 0;
+  return out;
+}
+
+static int recompile(char *pat, int isere) {
+  char *t;
+  int h;
+  if (!isere) return re_compile(pat);
+  t = setesc(pat);
+  h = re_compile_ere(t);
+  free(t);
+  return h;
+}
+
+/* 控えと re2 の置き場を空にする。前に返した番号は使えなくなる */
+static int reflush(void) {
+  while (recache > 0) {
+    recache = recache - 1;
+    free(recpat[recache]);
+  }
+  re_reset();
+  return 0;
+}
+
 static int getre(char *pat, int isere) {
   int i;
   int h;
   for (i = 0; i < recache; i = i + 1) {
     if (recere[i] == isere && strcmp(recpat[i], pat) == 0) return rechead[i];
   }
-  if (isere) h = re_compile_ere(pat);
-  else h = re_compile(pat);
-  if (h < 0) die(re_errmsg(), pat);
-  if (recache < NRE) {
-    recpat[recache] = dupstr(pat);
-    recere[recache] = isere;
-    rechead[recache] = h;
-    recache = recache + 1;
+  if (recache >= NRE) reflush();
+  h = recompile(pat, isere);
+  if (h < 0 && recache > 0) {
+    /* 前に組んだもので置き場が埋まっていれば，空けてから組み直す */
+    reflush();
+    h = recompile(pat, isere);
   }
+  if (h < 0) die(re_errmsg(), pat);
+  recpat[recache] = dupstr(pat);
+  recere[recache] = isere;
+  rechead[recache] = h;
+  recache = recache + 1;
   return h;
 }
 
@@ -477,6 +570,10 @@ static int splitrec(char *s, char *fs, int arr) {
     }
     if (arr < 0) nfld = n;
     return n;
+  }
+  if (*s == 0) {                        /* 空の文字列は 0 個に切れる */
+    if (arr < 0) nfld = 0;
+    return 0;
   }
   h = -1;
   if (fs[1] != 0) h = getre(fs, 1);
