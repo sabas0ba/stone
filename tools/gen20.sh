@@ -682,7 +682,7 @@ gcc_conf() {
     # 訳すものではなく configure と config.status が読むものなので，ほかの機種は要らない
     (cd "$src" && find gcc -type f \( -name '*.[ch]' -o -name '*.in' -o -name '*.opt' -o -name '*.def' \
         -o -name '*.awk' -o -name '*.md' -o -name 't-*' -o -name '*.sh' -o -name configure \
-        -o -name 'config.*' -o -name '*.pd' -o -name '*.l' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
+        -o -name 'config.*' -o -name '*.pd' -o -name '*.l' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP -o -name genmultilib \) \
         ! -path '*/testsuite/*' ! -path '*/po/*' \
         \( ! -path '*/ada/*' -o -path '*/ada/gcc-interface/*' -o -path '*/ada/*.in' \) \
         \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
@@ -701,6 +701,7 @@ export PATH CONFIG_SHELL GMPINC gcc_cv_func_mmap_file gcc_cv_func_mmap_anon gcc_
 cd /w/b
 t=riscv32-unknown-elf
 /bin/sh ../s/gcc/configure --srcdir=../s/gcc --build=$t --host=$t --target=$t --enable-languages=c,c++,lto \
+    --disable-multilib --with-arch=rv32imac --with-abi=ilp32 \
     --disable-plugin --disable-nls --disable-shared CFLAGS='-O0 -w' \
     CXXFLAGS='-O0 -w -fpermissive -fno-exceptions -fno-rtti' > conf.log 2>&1
 echo "configure $?"
@@ -735,8 +736,9 @@ gcc_gen() {
     sysroot "$d/root"           # gcc-conf の後に変えた書庫も使う
     rm -rf "$d/root/w/b"
     cp -a "$c/out/w/b" "$d/root/w/b"
-    mkdir -p "$d/root/w/libcpp" "$d/root/w/libiberty" "$d/root/w/build-$t/libiberty" "$d/root/w/s/libcpp"
+    mkdir -p "$d/root/w/libcpp" "$d/root/w/libiberty" "$d/root/w/build-$t/libiberty" "$d/root/w/build-$t/libcpp" "$d/root/w/s/libcpp"
     cp "$work/parts/libcpp/out/w/b/libcpp.a" "$d/root/w/libcpp/"
+    cp "$work/parts/libcpp/out/w/b/libcpp.a" "$d/root/w/build-$t/libcpp/"
     cp "$work/autoconf/out/w/b/libiberty.a" "$d/root/w/libiberty/"
     cp "$work/autoconf/out/w/b/libiberty.a" "$d/root/w/build-$t/libiberty/"
     cp -a "$src/libcpp/include" "$d/root/w/s/libcpp/"
