@@ -680,10 +680,10 @@ gcc_conf() {
         \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
     while read -r f; do
         mkdir -p "$d/root/w/s/$(dirname "$f")"
-        cp "$src/$f" "$d/root/w/s/$f"
+        cp -p "$src/$f" "$d/root/w/s/$f"
     done < "$d/files"
     for f in config.sub config.guess depcomp install-sh missing mkinstalldirs move-if-change include; do
-        cp -r "$src/$f" "$d/root/w/s/"
+        cp -a "$src/$f" "$d/root/w/s/"
     done
     cp "$work/gmp/gmp.h" "$ext/mpfr/src/mpfr.h" "$ext/mpc/src/mpc.h" "$d/root/g/"
     cat > "$d/root/all.sh" <<'EOF'
@@ -713,13 +713,14 @@ EOF
 }
 
 # make の記録 $1 から訳しの命令を取り出し，host の cc1・cc1plus と nas2 で走らせる。ソースは
-# $2，設定した階層は $3 (見出しだけを使う)。同じ相対の経路になるよう $4/s と $4/b に置く
+# $2，設定した階層は $3 (見出しと，生成された .c だけを使う)。副階層の make は，その知らせに
+# 従って移る。同じ相対の経路になるよう $4/s と $4/b に置く
 replay() {
     rm -rf "$4"
     mkdir -p "$4/b"
     ln -s "$2" "$4/s"
-    (cd "$3" && find . -name '*.h' -type f) | while read -r f; do
-        mkdir -p "$4/b/$(dirname "$f")"
+    (cd "$3" && find . -type d) | while read -r f; do mkdir -p "$4/b/$f"; done
+    (cd "$3" && find . -name '*.[ch]' -type f) | while read -r f; do
         cp "$3/$f" "$4/b/$f"
     done
     {
@@ -750,60 +751,147 @@ gcc() { one cc1 -nostdinc -isystem "$CINC" "$@"; }
 g++() { one cc1plus -D_GNU_SOURCE -nostdinc -nostdinc++ -isystem "$CXXINC" -isystem "$CINC" "$@"; }
 set -e
 END
-        sed 's/^libtool: compile:  //' "$1" | grep '^\(source=.* libtool=no .*\)\{0,1\}g\(cc\|++\) .* -c '
+        awk '
+            BEGIN { dir[0] = "/w/b" }
+            /^== resumed$/ { n = 0; go(); next }
+            /: Entering directory / { split($0, q, "\047"); dir[++n] = q[2]; go(); next }
+            /: Leaving directory / { n--; go(); next }
+            { sub(/^libtool: compile:  /, "") }
+            /^(source=.* libtool=no .*)?g(cc|\+\+) .* -c / { print }
+            function go(  t) { t = dir[n]; sub(/^\/w\/b/, "", t); print "cd \"$TOP" t "\"" }' "$1" \
+            | sed "s|-I/w/|-I$(dirname "$2")/|g"    # MPFR と MPC に渡した見出しの置き場
     } > "$4/replay.sh"
-    (cd "$4/b" && REF="$ref/obj/gcc" NAS="$h/nas2" CINC="$libc" CXXINC="$cxx" bash "$4/replay.sh" > ../log 2>&1) \
+    (cd "$4/b" && TOP="$PWD" REF="$ref/obj/gcc" NAS="$h/nas2" CINC="$libc" CXXINC="$cxx" bash "$4/replay.sh" > ../log 2>&1) \
         || { tail -3 "$4/log"; echo "FAIL  命令を host で走らせられない ($4/log)"; return 1; }
 }
 
-# 部品 $1 (libcpp・libdecnumber・libbacktrace・zlib) を，stone の OS の上の configure と
+# 先に stone の上で組んだ部品 $1 の書庫 ($2 は .libs のある階層) と，設定した階層の見出し
+# $3... を，いま組む部品の根の /w/$1 に置く
+part_lib() {
+    o="$work/parts/$1/out/w/b" l=$1 e=$2
+    [ -s "$o/$e/.libs/lib$l.a" ] || die "先に $l を組む (gen20.sh part-self $l)"
+    mkdir -p "$d/root/w/$l"
+    cp "$o/$e/.libs/lib$l.a" "$d/root/w/$l/"
+    shift 2
+    for f in "$@"; do cp "$o/$f" "$d/root/w/$l/"; done
+}
+
+# $1 の走りが configure の後，make の途中で打ち切られ，根が取り出せているか
+part_unfinished() {
+    [ -d "$1/out/w/b" ] && [ -s "$1/make.cmd" ] && grep -q '^configure 0$' "$1/out.console" \
+        && ! grep -q '^make ' "$1/out.console"
+}
+
+# 部品 $2 の根 $1/root を走らせる。GMP は 1 時間を超えるので，40 分で区切って取り出し，
+# その根から make を続ける (済んだものは make が飛ばす)。$3 が cont なら続きから始める。
+# 途中で止まっても，STONE_GEN20_RESUME=1 で最後に取り出した所から続けられる
+part_run() {
+    k=0
+    # 続きの走りの途中で落ちた時は out が無く，根がその続きの始まりになっている
+    if [ "${3:-}" != cont ] || [ ! -d "$1/out" ]; then part_os "$1"; fi
+    while part_unfinished "$1" && [ "$k" -lt 8 ]; do
+        k=$((k + 1))
+        echo "$2: make の続きを走らせる ($k)" >&2
+        rm -rf "$1/root"
+        mv "$1/out" "$1/root"
+        {
+            echo 'PATH=/usr/local/bin:/bin; export PATH; cd /w/b; echo "configure 0"'
+            echo 'echo "== resumed" >> make.log'
+            cat "$1/make.cmd"
+            echo 'echo "make $?"'
+        } > "$1/root/all.sh"
+        : > "$1/cont"
+        part_os "$1"
+    done
+}
+
+part_os() {
+    STONE_QEMU_TIMEOUT=${STONE_GEN20_SLICE:-2400} OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} \
+        OS18_IMGSIZE=536870912 OS18_MAXENT=8192 sh tools/os18.sh run "$1/root" "$1/out"
+}
+
+# 部品 $2 の結果 $1/out を確かめる
+part_check() {
+    b="$1/out/w/b"
+    if [ "$(tr '\n' ' ' < "$1/out.console")" != 'configure 0 make 0 ' ]; then
+        head -5 "$1/out.console"
+        tail -5 "$b/conf.log" "$b/make.log" 2> /dev/null || true
+        echo "FAIL  $2"
+        return 1
+    fi
+    replay "$b/make.log" "$1/root/w/s" "$b" "$1/ref" || return 1
+    n=0 bad=0
+    (cd "$b" && find . -name '*.o') > "$1/list"
+    while read -r f; do
+        n=$((n + 1))
+        cmp -s "$b/$f" "$1/ref/b/$f" || { echo "FAIL  $2/$f"; bad=1; }
+    done < "$1/list"
+    [ "$bad" = 0 ] && [ "$n" -gt 0 ] || return 1
+    echo "ok    $2: configure の検査 $(grep -c '^checking' "$b/conf.log") 項目と make が通り，.o $n 個が一致する"
+}
+
+# 部品 $1 (libcpp・libdecnumber・libbacktrace・zlib・gmp・mpfr・mpc) を，stone の OS の上の configure と
 # make で組む。訳すのは据え付けた gcc である。できた .o を，make の出した命令を host の
 # cc1・cc1plus と nas2 で走らせたもの (replay) と比べる
 part_self() {
     d="$work/parts/$1"
+    if [ "${STONE_GEN20_RESUME:-}" = 1 ] \
+        && { part_unfinished "$d" || grep -qs '^make 0$' "$d/out.console" || [ -e "$d/cont" ]; }; then
+        part_run "$d" "$1" cont
+        part_check "$d" "$1"
+        return
+    fi
     rm -rf "$d"
     mkdir -p "$d"
     cp -r "$work/parts/base/root" "$d/root"
     mkdir -p "$d/root/w/b" "$d/root/w/s"
-    cp -r "$src/include" "$src/$1" "$d/root/w/s/"
-    find "$src" -maxdepth 1 -type f ! -name 'ChangeLog*' ! -name 'configure*' ! -name 'Makefile*' \
-        ! -name '*.tar*' -size -400k -exec cp '{}' "$d/root/w/s/" ';'
-    rm -rf "$d/root/w/s/$1"/po "$d/root/w/s/$1"/ChangeLog* "$d/root/w/s/$1"/testsuite \
-        "$d/root/w/s/$1"/contrib "$d/root/w/s/$1"/examples
-    x=
-    [ "$1" != libcpp ] || x=--disable-nls
+    t=riscv32-unknown-elf x='' mk=''
+    host="--host=$t --target=$t"
+    # 更新時刻も写す。配布物の生成済みのファイルを make が作り直さないようにする
+    case "$1" in
+    gmp | mpfr | mpc)
+        # GCC の最上位の Makefile が渡すものと同じ
+        cp -a "$repo_root/docs/external/$1/." "$d/root/w/s/$1"
+        host="--host=none-unknown-elf --target=none-unknown-elf"
+        [ "$1" != gmp ] || mk="AM_CFLAGS=-DNO_ASM"
+        ;;
+    *)
+        cp -a "$src/include" "$src/$1" "$d/root/w/s/"
+        find "$src" -maxdepth 1 -type f ! -name 'ChangeLog*' ! -name 'configure*' ! -name 'Makefile*' \
+            ! -name '*.tar*' -size -400k -exec cp -p '{}' "$d/root/w/s/" ';'
+        rm -rf "$d/root/w/s/$1"/po "$d/root/w/s/$1"/ChangeLog* "$d/root/w/s/$1"/testsuite \
+            "$d/root/w/s/$1"/contrib "$d/root/w/s/$1"/examples
+        ;;
+    esac
+    case "$1" in
+    libcpp) x=--disable-nls ;;
+    mpfr | mpc)
+        part_lib gmp . gmp.h
+        x="--with-gmp-include=/w/gmp --with-gmp-lib=/w/gmp"
+        if [ "$1" = mpc ]; then
+            part_lib mpfr src
+            cp "$repo_root"/docs/external/mpfr/src/mpfr.h "$repo_root"/docs/external/mpfr/src/mpf2mpfr.h "$d/root/w/mpfr/"
+            x="$x --with-mpfr-include=/w/mpfr --with-mpfr-lib=/w/mpfr"
+        fi
+        ;;
+    esac
     cat > "$d/root/all.sh" <<END
 PATH=/usr/local/bin:/bin CONFIG_SHELL=/bin/sh
 libbacktrace_cv_sys_sync=no libbacktrace_cv_sys_atomic=no
 export PATH CONFIG_SHELL libbacktrace_cv_sys_sync libbacktrace_cv_sys_atomic
 cd /w/b
-t=riscv32-unknown-elf
-/bin/sh ../s/$1/configure --srcdir=../s/$1 --build=\$t --host=\$t --target=\$t --disable-shared $x \\
+/bin/sh ../s/$1/configure --srcdir=../s/$1 --build=$t $host --disable-shared $x \\
     CFLAGS='-O2 -w -fno-common -std=gnu99 -fgnu89-inline' \\
     CXXFLAGS='-O2 -w -fno-common -std=gnu++98 -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fpermissive' \\
     > conf.log 2>&1
 echo "configure \$?"
-make > make.log 2>&1
+make $mk > make.log 2>&1
 echo "make \$?"
 END
     echo '/bin/sh /all.sh' > "$d/root/boot"
-    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 OS18_MAXENT=4096 \
-        sh tools/os18.sh run "$d/root" "$d/out"
-    b="$d/out/w/b"
-    if [ "$(tr '\n' ' ' < "$d/out.console")" != 'configure 0 make 0 ' ]; then
-        head -5 "$d/out.console"
-        tail -5 "$b/conf.log" "$b/make.log" 2> /dev/null
-        echo "FAIL  $1"
-        return 1
-    fi
-    replay "$b/make.log" "$d/root/w/s" "$b" "$d/ref" || return 1
-    n=0 bad=0
-    for f in "$b"/*.o; do
-        n=$((n + 1))
-        cmp -s "$f" "$d/ref/b/${f##*/}" || { echo "FAIL  $1/${f##*/}"; bad=1; }
-    done
-    [ "$bad" = 0 ] && [ "$n" -gt 0 ] || return 1
-    echo "ok    $1: configure の検査 $(grep -c '^checking' "$b/conf.log") 項目と make が通り，.o $n 個が一致する"
+    echo "make $mk >> make.log 2>&1" > "$d/make.cmd"
+    part_run "$d" "$1"
+    part_check "$d" "$1"
 }
 
 # 部品を並べて組む。土台 (据え付けた GCC と stone のシェル・道具) は 1 度だけ作る
@@ -813,7 +901,14 @@ parts_self() {
     mkdir -p "$work/parts/base/root"
     sysroot "$work/parts/base/root"
     stone_tools "$work/parts/base"
-    printf '%s\n' "$@" | xargs -P "$jobs" -n 1 sh "$0" part-self
+    # gmp・mpfr・mpc は前のものを使うので，この順に組む
+    seq='' par=''
+    for p in "$@"; do
+        case "$p" in gmp | mpfr | mpc) seq="$seq $p" ;; *) par="$par $p" ;; esac
+    done
+    # shellcheck disable=SC2086
+    [ -z "$par" ] || printf '%s\n' $par | xargs -P "$jobs" -n 1 sh "$0" part-self || return 1
+    for p in $seq; do part_self "$p" || return 1; done
 }
 
 # 単位の表 $1 (cc1・cc1c) を，前処理した大きさの合計が self_max を超えないように

@@ -155,6 +155,7 @@ G6 の後は，生成物を使って cc1 を組む。cc1 の C++ の単位は 43
 | H13 | GCC の最上位・`gcc/`・`libcpp`・`libdecnumber`・`libbacktrace`・`zlib`・GMP・MPFR・MPC の `configure` を stone のシェルと道具で走らせる | 作られた見出し (`auto-host.h` など) が，host の dash と GNU の道具で走らせたものとバイト単位で一致する。`gcc/` は stone の OS の上でも走らせ，`auto-host.h` の定義が基準と一致する |
 | H14 | GCC の `Makefile` を読む make (`mk22`) を作る | `gcc/` の `all` を生成器の実行を含めて最後まで回した時の命令と作られた木が，GNU make 4.4.1 のものと一致する。ほかの部品と GMP・MPFR・MPC は `-n` の出力が一致する |
 | H15 | `libcpp`・`libdecnumber`・`libbacktrace`・`zlib` を，stone の OS の上の `configure` と `make` で，据え付けた GCC を使って組む | `configure` と `make` が終わり，できた `.o` が，`make` の出した命令を host の基準の GCC と `nas2` で走らせたものとバイト単位で一致する |
+| H16 | GMP・MPFR・MPC を，stone の OS の上の `configure` と `make` で，GCC の最上位の `Makefile` が渡すものと同じ指定で組む。MPFR と MPC は，先に組んだ書庫を使う | H15 と同じ |
 
 cc1 の構成と比べ方は次のとおり決める。
 
