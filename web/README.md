@@ -69,7 +69,9 @@ Stage 12 / 13 / 15 / 16 / 17 / 18 では、kernel と sfs イメージを起動�
   (名前・種類・旗・大きさ・整列) を `readelf -S` の要約として表示する。
   `tests/stage018/nas1/elf.expect` と見比べられる。
 - **Stage 19**: 対話デモは無い。Linux 5.4 のソース (約 1.2 GB) は repo に入れない
-  決まり (docs/SOURCES.md) であり、成果は設計文書の測定結果である。
+  決まり (docs/SOURCES.md) であり、stone の OS の上での組立には数時間かかる。
+  成果 (stone の中で組んだ `Image` が基準と一致し、起動すること) は設計文書
+  (docs/stage019-linux.md 12・13 章) の表で示し、画面には足した道具を成果物として載せる。
 
 ## 構成
 

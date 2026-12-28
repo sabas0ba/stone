@@ -1814,33 +1814,73 @@
   {
    "id": "stage018",
    "num": 18,
-   "name": "nas1",
-   "title": "nas1 — a psABI assembler for the Linux build",
-   "tagline": "A GNU-as-compatible assembler for RV32IMA + Zicsr + Zifencei, written in C89, built by cc15as and ld18, running on kernel29. 216 instructions match the ISA text; Linux 5.4's .S units assemble.",
+   "name": "ncc1",
+   "title": "ncc1, nas1, nld1 — a psABI toolchain that builds and boots Linux",
+   "tagline": "A C compiler, an assembler, a linker, an archiver and the binutils Kbuild calls, written in C89 for the RISC-V psABI and built by cc15as. Driven from the host, Kbuild builds Linux 5.4.302 with these tools alone, and the kernel boots on our own SBI.",
    "phase": "phase-d",
-   "lang_in": "GNU as syntax: RV32IMA + Zicsr + Zifencei, pseudo-instructions, %hi / %lo / %pcrel_hi / %pcrel_lo, .macro, numeric labels, .section / .pushsection, .incbin",
-   "lang_impl": "C89 (+ long long as cc15as accepts it); builds with the host gcc -std=c89 -pedantic -Werror as well",
+   "lang_in": "C89 with the GNU extensions Linux 5.4 uses — inline asm, statement expressions, typeof, attributes, __builtin_* (ncc1); GNU as syntax for RV32IMA + Zicsr + Zifencei (nas1); GNU ld linker scripts (nld1)",
+   "lang_impl": "C89 (+ long long as cc15as accepts it); every tool also builds with the host cc, and the two builds must give the same output",
    "built_by": "pp → cc15as → ld18 with libc26 as library parts (tools/build/stage018.sh); runs on kernel29",
-   "summary_md": "Stage 18 starts the **psABI toolchain** that Linux 5.4 needs: `ncc1` (C → GNU as syntax), `nas1` (assembler → ELF32 `ET_REL`) and `nld1` (linker scripts → `vmlinux`). The decision (2026-10-13) is to write a new C compiler in C and build it with cc15as rather than extend cc15as itself; the calling convention is the RISC-V psABI ilp32, the code is RV32IM with A and CSR instructions reaching the assembler through inline asm and `.S` files. **M1, the assembler, is done.**\n\n**What nas1 accepts.** RV32I / M / A, Zicsr (with CSR names), Zifencei, `sfence.vma` / `wfi` / `sret` / `mret`; the pseudo-instructions (`li`, `la`, `lla`, `call`, `tail`, `mv`, `not`, `neg`, `seqz`, `snez`, `j`, `jr`, `ret`, branch aliases, `csrr` / `csrw` / `csrs` / `csrc` and their immediate forms); `%hi` / `%lo` / `%pcrel_hi` / `%pcrel_lo`, symbol ± constant, label differences; `.option`, `.section`, `.pushsection` / `.popsection`, `.balign`, `.word` / `.dword`, `.ascii` / `.asciz`, `.globl`, `.weak`, `.set`, `.type`, `.size`, `.incbin`, `.macro` / `.endm`, `.altmacro`; numeric labels `1:` / `1b` / `1f`. Two passes without relaxation — instruction sizes are fixed in pass one (`li` decides between one and two instructions by its immediate).\n\n**What it emits.** ELF32 `ET_REL`, `EM_RISCV`, soft-float ilp32 flags, `.rela.*`, `.symtab`, `.strtab`, `.shstrtab`; relocations `R_RISCV_32`, `HI20`, `LO12_I` / `LO12_S`, `PCREL_HI20`, `PCREL_LO12_I` / `S`, `CALL_PLT`, `JAL`, `BRANCH`, and `ADD64` / `SUB64` pairs for differences of unresolved symbols. `R_RISCV_RELAX` is never emitted.\n\n**How it is checked** (plan.md 2.2: the existing as / ld are never used as reference, only the read-only verify layer): `insn.s` lists 216 instructions with the encoding expected from the ISA text in a comment, and objdump's disassembly must match; `elf.s` exercises sections, data, relocations and symbol binding, and readelf's reading must match `elf.expect`, counted by hand from the input. Six kinds of wrong input (out-of-range branch, unknown mnemonic, out-of-range immediate, `.err`, unknown register, duplicate symbol) must be refused. The nas1 built by cc15as on our OS and the nas1 built by the host gcc produce the same `.o` for every input, including 10 of the 12 `.S` units of the rv32-stone Linux configuration (the other two assemble an empty standard input).\n\n**Errors the tests caught.** `.asciz` did not write its terminating zero (the directive was recognised by its fourth letter); `li a0, 0xfffff800` became two instructions because the one-instruction check ran before sign-extension.\n\n**Next.** M2: the minimum nld1 (`-T`, `ET_EXEC`) and a bare execution environment so that `.S`-only tests run on QEMU; M3: ncc1's C89 and psABI; M4: the GNU extensions Linux needs (Stage 19 measured them); M5: linker scripts, `-r`, archives, `-shared`; M6: SBI, initramfs and boot.",
+   "summary_md": "Stage 18 builds the **psABI toolchain** that Linux 5.4 needs: `ncc1` (C → GNU as syntax), `nas1` (assembler → ELF32 `ET_REL`), `nld1` (linker scripts → `vmlinux`), and the archiver `nar1` and `nobj1` (`nm` / `objcopy` / `objdump`) that Kbuild also calls. The decision (2026-10-13) is to write a new C compiler in C and build it with cc15as rather than extend cc15as itself; the calling convention is the RISC-V psABI ilp32. Every tool is built twice — by cc15as to run on our OS, and by the host cc for measurement — and the two must produce the same output. **All six milestones (M1–M6) are done.**\n\n**M1 — nas1.** RV32I / M / A, Zicsr, Zifencei, the pseudo-instructions, `%hi` / `%lo` / `%pcrel_hi` / `%pcrel_lo`, `.macro`, numeric labels, `.pushsection`, `.incbin`; two passes without relaxation. 216 instructions match the encodings written from the ISA text, and the `.S` units of the rv32-stone configuration assemble.\n\n**M2 — nld1 and a bare runtime.** Linker scripts (`SECTIONS`, `PROVIDE`, `AT()`, `KEEP`, `/DISCARD/`, `ASSERT`, …), orphan placement and the RISC-V relocations. An `ET_EXEC` linked on our OS runs on QEMU without an OS, and the section layout matches a hand count of the linker script.\n\n**M3 — ncc1, C89 and the psABI.** C89 plus `long long`, `_Bool`, `inline`, designated initializers, statement expressions and `typeof`. Code is generated straight from the AST with temporaries in s1–s11; there is no IR and no optimizer beyond the two eliminations Linux relies on (constant-condition branches and unreferenced statics). C compiled on our OS gives the same output as the host gcc, and calls assembly written by hand from the psABI text.\n\n**M4 — what Linux needs.** inline asm with named operands and register variables, compound literals, `x ?: y`, `&&label`, local labels and the rest of the builtins. All 374 C units of the configuration compile with ncc1 and assemble with nas1.\n\n**M5 — archives, `-r`, `-shared` and the binutils.** With ncc1, nas1, nld1, nar1 and nobj1 in place of gcc, ld, ar, nm, objcopy and objdump, Kbuild driven from the host builds `vmlinux`, `vdso.so` and `System.map`. Linking exposed two silent errors that compiling alone could not show: attributes inside declarators were dropped (`__init` functions landed in `.text`), and gnu89 `inline` was treated as extern inline.\n\n**M6 — SBI and boot.** `sbi1` runs as QEMU's `-bios` in M-mode, implements the nine SBI v0.1 calls Linux 5.4 uses and enters the kernel in S-mode. `init1` calls syscalls through inline asm without a libc. The `Image` built in M5 boots on QEMU virt (rv32), and init checks write, getpid, uname, openat, read and close before powering off.\n\n**Errors the tests caught.** `.asciz` did not write its terminating zero; `li a0, 0xfffff800` became two instructions; a struct value assigned to a scalar was not refused; out-of-order designators left static relocations unsorted; a `return` inside a statement expression erased the statement after a `?:`.\n\n**What stayed on the host.** Preprocessing, make, sh and Kbuild's own helper programs. Moving them onto our OS is Stage 19.",
    "new_capabilities": [
     "nas1: a GNU-as-compatible RV32IMA + Zicsr + Zifencei assembler producing ELF32 relocatable objects",
-    "Relocations HI20 / LO12 / PCREL_HI20 / PCREL_LO12 / CALL_PLT / JAL / BRANCH / 32 and ADD64 − SUB64 pairs",
-    ".macro / .altmacro, numeric labels, .pushsection / .popsection, .incbin, .option norelax (accepted, ignored)",
-    "Refuses six kinds of wrong input instead of truncating or guessing",
-    "Byte-identical output from the nas1 built on our OS (cc15as + ld18 + libc26) and the one built by the host gcc",
-    "Assembles the .S units of Linux 5.4's rv32-stone configuration",
-    "Design of ncc1 and nld1 fixed: psABI ilp32, GNU as syntax between the stages, no IR, no relaxation"
+    "nld1: GNU ld linker scripts, archives and thin archives, -r, -shared with .dynsym / .gnu.version_d, PHDRS, --build-id",
+    "ncc1: C89 and the psABI ilp32, plus the GNU extensions of Linux 5.4 — inline asm, statement expressions, typeof, attributes, builtins",
+    "nar1 and nobj1: ar, nm, objcopy and objdump in the formats Kbuild's scripts read",
+    "Kbuild driven from the host builds vmlinux, vdso.so and System.map with our tools alone",
+    "sbi1 and init1: our own SBI in M-mode and a libc-free init; the kernel boots and powers off",
+    "Same output from every tool built on our OS (cc15as + ld18 + libc26) and built by the host cc"
    ],
    "artifacts": [
     {
      "file": "nas1",
      "desc": "M1: the assembler as an OS command (ELF, linked by ld18 against libc26; runs on kernel29)"
+    },
+    {
+     "file": "nld1",
+     "desc": "M2 / M5: the linker — linker scripts, archives, -r, -shared"
+    },
+    {
+     "file": "ncc1",
+     "desc": "M3 / M4: the C compiler (C → GNU as syntax)"
+    },
+    {
+     "file": "nar1",
+     "desc": "M5: ar for plain and thin archives"
+    },
+    {
+     "file": "nobj1",
+     "desc": "M5: nm, objcopy and objdump"
     }
    ],
    "sources": [
     {
      "path": "stage018/nas1.c",
      "desc": "the assembler (about 3,100 lines of C89)"
+    },
+    {
+     "path": "stage018/ncc1.c",
+     "desc": "the C compiler (about 7,400 lines)"
+    },
+    {
+     "path": "stage018/nld1.c",
+     "desc": "the linker (about 3,500 lines)"
+    },
+    {
+     "path": "stage018/nar1.c",
+     "desc": "the archiver"
+    },
+    {
+     "path": "stage018/nobj1.c",
+     "desc": "nm, objcopy and objdump"
+    },
+    {
+     "path": "stage018/sbi1.c",
+     "desc": "our SBI: M-mode setup and the nine SBI v0.1 calls"
+    },
+    {
+     "path": "stage018/init1.c",
+     "desc": "the initramfs init: syscalls through inline asm, then power off"
     },
     {
      "path": "tests/stage018/nas1/insn.s",
@@ -1865,6 +1905,14 @@
     {
      "path": "tools/nas18.sh",
      "desc": "runs nas1 on kernel29 and compares with the host-built nas1"
+    },
+    {
+     "path": "tools/kb18.sh",
+     "desc": "runs Kbuild with our tools and compares the outputs"
+    },
+    {
+     "path": "tools/boot18.sh",
+     "desc": "builds the SBI, init and initramfs and boots the kernel on QEMU"
     }
    ],
    "docs": [
@@ -1878,25 +1926,101 @@
    "id": "stage019",
    "num": 19,
    "name": "linux",
-   "title": "Linux — measuring what the kernel build needs",
-   "tagline": "Linux 5.4.302 pinned as the L2 benchmark: a 445-unit rv32 configuration, a Kbuild invocation log, a census of the GNU C extensions all 374 C units need, and kconf1, a Kconfig reader without flex or bison.",
+   "title": "Linux — built inside our OS and booted",
+   "tagline": "Linux 5.4.302 is configured and built inside stone's OS by stone's tools alone — npp1, ncc, mk21, sh6, sed4, bc1, hcc and kconf1 on kernel32 — byte-identical to the host build, and the Image boots on QEMU with an SBI, init and initramfs also built inside the OS.",
    "phase": "phase-d",
    "lang_in": "Linux 5.4.302 (gnu89 + GNU extensions: inline asm, __attribute__, statement expressions, typeof, __builtin_*, designated initializers, case ranges, _Static_assert)",
-   "lang_impl": "measurement tools in sh (tools/linux19.sh, tools/kbuildlog.sh, tools/kconfref.sh) and C89 (stage019/kconf1.c)",
-   "built_by": "driven from the host for now (the design documents allow per-unit measurement from the host; the completion criterion is the build inside our OS)",
-   "summary_md": "Stage 19 is the **L2 goal** of the roadmap — compiling the Linux kernel — approached the same way as tcc and GCC: the source is an **input that measures our compiler**, never adopted into our environment. Linux 5.4.302 (the last 5.4, still `-std=gnu89`, with `rv32_defconfig`) is pinned by commit from the stable mirror; kernel.org is not reachable from the work environment.\n\n**Completion criteria.** (1) Build the RV32 kernel **inside our OS** with our tools only — every line of kernel code translated by our cc; (2) boot it on QEMU virt and run a minimal initramfs `init` (a static ELF built by our cc) that exercises syscalls and powers off. Our own minimal SBI in M-mode replaces OpenSBI.\n\n**The configuration.** `rv32-stone.config` on top of `allnoconfig`: RV32I, one hart, no FPU, no compressed instructions, printk over the SBI console, initramfs, ELF execution; no modules, no kallsyms, code model `medlow`. That is 445 C units (374 after dropping the config-time probes), 12 `.S` units, 11 `-E` and 14 `-S` invocations, 205 `ar` calls — against 1461 C units for `rv32_defconfig`.\n\n**What Kbuild invokes** (`tools/kbuildlog.sh`: a fake toolchain that records its arguments and claims to be GCC 4.6.4): Linux's own helpers (`fixdep`, `conf`, `mk_elfconfig`, `modpost`, `gen_init_cpio`, `gen_crc32table`, `dtc`), the external tools (make, sh with functions and `local`, sed, grep, expr, wc, getconf, bc for `timeconst.bc`, flex and bison for dtc), and the toolchain (`gcc -c / -S / -E`, `--version`, cc-option probes, `ld`, `ar`, `objcopy`, `objdump`, `nm`). `dtc` is not built inside our OS: this configuration translates no `.dts`, so writing a lexer and parser generator for an unused tool is out of proportion (decided 2026-10-13).\n\n**What our compiler must learn** (`tools/linux19.sh pre / scan`: all 374 units preprocess with the host cpp under `-undef -nostdinc` and the predefined macros of GCC 4.6.4 / riscv32 / -Os): `__attribute__`, `inline`, `long long` (372 units), inline asm (369), statement expressions (368), `__builtin_constant_p` (365), `__builtin_va_*` (363), `case a ... b` (363), `__alignof__` (362), `typeof` (350), `__builtin_expect` (346), designated initializers (341), `__builtin_choose_expr` / `__builtin_types_compatible_p` / `__label__` (334), `__builtin_offsetof` / `__builtin_unreachable` (327), zero-length arrays (323), `_Static_assert` (228); no asm goto, no computed goto. One unit (`arch/riscv/mm/init.c`) requires `-mcmodel=medany`, i.e. PC-relative addressing with `auipc`. Since every common header uses nearly every form, there is no useful order — one missing form blocks every unit. These measurements fix the scope of ncc1's M4 (Stage 18).\n\n**kconf1.** Kconfig has 1,518 files and 17,993 `config` symbols; the upstream `conf` is generated by flex and bison. `kconf1` reads Kconfig with a hand-written recursive-descent parser and writes `.config`, `auto.conf`, `tristate.conf`, `autoconf.h` and the per-symbol files `fixdep` depends on. The reference `conf` is built with flex 2.6.4 inside `tmp/` only to compare outputs (`tools/kconfref.sh`); flex never enters the chain or the kernel.\n\n**Measurement, not demo.** Nothing of Stage 19 runs in the browser: the source tree (about 1.2 GB unpacked) stays outside the repository (docs/SOURCES.md), and the results are tables in the design document. The executable progress on this road is Stage 18's nas1.",
+   "lang_impl": "C89 (npp1, ncc, mk21, sh6, sed4, bc1, hcc, kconf1, kernel30–32, libc27–29); measurement and driving tools in sh (tools/linux19.sh, tools/kb19.sh, tools/boot19.sh)",
+   "built_by": "pp16 → cc15as → ld18 with libc27–29, kernels as kernel29 was (tools/build/stage019.sh); the kernel build and the boot parts run inside our OS on kernel32",
+   "summary_md": "Stage 19 is the **L2 goal** of the roadmap — compiling the Linux kernel — and it is **reached**: Linux 5.4.302 is configured and built **inside stone's OS with stone's tools only**, and the kernel boots. The source is an **input that measures our toolchain**, never adopted into our environment; it is pinned by commit from the stable mirror and stays outside the repository (docs/SOURCES.md).\n\n**Completion criteria.** (1) Build the RV32 kernel inside our OS with our tools only; (2) boot it on QEMU virt and run a minimal initramfs `init` that exercises syscalls and powers off. Both are met (docs/stage019-linux.md 12–13).\n\n**The configuration.** `rv32-stone.config` on top of `allnoconfig`: RV32I, one hart, no FPU, printk over the SBI console, initramfs, ELF execution; no modules, no kallsyms. 445 C units (374 after the config-time probes) and 12 `.S` units. `dtc` is not built: this configuration translates no `.dts`.\n\n**What moved from the host into the OS (S1–S5).** Stage 18 built and booted the kernel with our compiler, assembler and linker, but under the host's make, sh and cpp. Stage 19 replaced each of those:\n\n- **S1 `npp1`**: a preprocessor with `-I` / `-isystem` / `-include` / `-MMD`; all 374 units give the same `.s` as through the host cpp.\n- **S2 `ncc`**: a gcc-compatible driver that runs npp1 → ncc1 → nas1 → nld1 from Kbuild's command lines as written; `kernel30` raises the argument limit to 1,024 words.\n- **S3 `mk21`**: the GNU make subset Kbuild uses (pattern and static pattern rules, target-specific variables, `.SECONDEXPANSION`, remaking included makefiles); `kernel31` / `libc27` bring environment variables to the OS.\n- **S4 `sh6` and `bc1`**: Kbuild's recipes and `scripts/*.sh`, with redirections whose file positions are shared between parent and child (`kernel32` / `libc28`); `bc1` computes `timeconst.h` exactly as GNU bc does.\n- **S5**: `kconf1` replaces the flex / bison `conf`; `hcc` drives `cc15at` as HOSTCC so the upstream helpers (fixdep, mk_elfconfig, modpost, gen_crc32table, gen_init_cpio) build from their own Makefiles; `sed4`, `rename` and `popen` (`libc29`) fill the remaining gaps. `kernel32` compacts the 512 MiB filesystem window when it fills up and allows 32 nested spawns — Kbuild's deepest directory nests make and sh seven levels each.\n\n**The build.** On kernel32, `kconf1 allnoconfig`, `syncconfig` and `make vmlinux Image` all exit 0 after five to six hours of QEMU time. All 1,461 generated files match the reference built with the host's GNU make and gcc, by name and by content; `vmlinux`, `Image` and `System.map` are byte-identical. Only the helper programs and their records (16 files) are left out of the comparison, because they are built by hcc instead of gcc.\n\n**The boot (S6).** Inside the same OS, npp1, ncc1, nas1 and nld1 build Stage 18's SBI and init, and the `gen_init_cpio` that Kbuild built on stone packs the initramfs — in about six seconds, byte-identical to the host build. QEMU virt (rv32) boots the stone-built `Image` with them: `Linux version 5.4.302 (stone@stone) (gcc version 4.6.4 (stone))`, `Run /init as init process`, eight `init: ok` lines, `reboot: Power down`.\n\n**Measurement, not demo.** The source tree (about 1.2 GB unpacked) stays outside the repository and the build takes hours, so Stage 19 does not run in the browser. The tools it added are listed below as artifacts; the results are tables in the design document.",
    "new_capabilities": [
-    "Linux 5.4.302 pinned by commit as the L2 benchmark; the rv32-stone configuration (445 units) defined",
-    "Kbuild invocation log: every tool, flag and helper the configuration calls, recorded with a fake GCC 4.6.4",
-    "Census of GNU C extensions per unit — the scope of ncc1's M4",
-    "kconf1: a Kconfig reader (no flex / bison) checked against the upstream conf",
-    "Decisions: our own SBI, no dtc, build inside our OS as the completion criterion"
+    "L2 reached: Linux 5.4.302 configured and built inside our OS by our tools only — 1,461 outputs equal to the host build, Image byte-identical",
+    "The stone-built Image boots on QEMU virt (rv32) with an SBI, init and initramfs also built inside the OS",
+    "npp1: a GCC-compatible preprocessor with -I / -isystem / -include / -MMD",
+    "ncc: a gcc driver that takes Kbuild's command lines as they are",
+    "mk21: the GNU make subset Kbuild uses; environment variables in the OS (kernel31 / libc27)",
+    "sh6 and bc1: Kbuild's recipes and scripts; file positions shared across spawn (kernel32 / libc28)",
+    "kconf1 and hcc: configuration without flex / bison, and Linux's own helper programs built by cc15at",
+    "kernel32: compaction of the 512 MiB filesystem window and 32 nested spawns"
    ],
-   "artifacts": [],
+   "artifacts": [
+    {
+     "file": "npp1",
+     "desc": "S1: the preprocessor (OS command, libc27)"
+    },
+    {
+     "file": "ncc",
+     "desc": "S2: the gcc driver — npp1 → ncc1 → nas1 → nld1"
+    },
+    {
+     "file": "mk21",
+     "desc": "S3: make for Kbuild"
+    },
+    {
+     "file": "sh6",
+     "desc": "S4: the shell for Kbuild's recipes and scripts"
+    },
+    {
+     "file": "bc1",
+     "desc": "S4: bc for kernel/time/timeconst.bc"
+    },
+    {
+     "file": "sed4",
+     "desc": "S5: sed"
+    },
+    {
+     "file": "hcc",
+     "desc": "S5: the HOSTCC driver (npp1 → cc15at → ld17)"
+    },
+    {
+     "file": "kernel30.bin",
+     "desc": "S2: 1,024 argument words"
+    },
+    {
+     "file": "kernel31.bin",
+     "desc": "S3: environment variables"
+    },
+    {
+     "file": "kernel32.bin",
+     "desc": "S4 / S5: shared file positions, rename, compaction, 32 nested spawns"
+    }
+   ],
    "sources": [
+    {
+     "path": "stage019/npp1.c",
+     "desc": "the preprocessor"
+    },
+    {
+     "path": "stage019/ncc.c",
+     "desc": "the gcc driver"
+    },
+    {
+     "path": "stage019/mk21.c",
+     "desc": "make"
+    },
+    {
+     "path": "stage019/sh6.c",
+     "desc": "the shell"
+    },
+    {
+     "path": "stage019/bc1.c",
+     "desc": "bc"
+    },
+    {
+     "path": "stage019/sed4.c",
+     "desc": "sed"
+    },
+    {
+     "path": "stage019/hcc.c",
+     "desc": "the HOSTCC driver"
+    },
     {
      "path": "stage019/kconf1.c",
      "desc": "the Kconfig reader"
+    },
+    {
+     "path": "stage019/kernel32.c",
+     "desc": "the kernel the build runs on"
     },
     {
      "path": "stage019/rv32-stone.config",
@@ -1917,6 +2041,14 @@
     {
      "path": "tools/kconfref.sh",
      "desc": "builds the upstream conf with flex (reference only) for comparison"
+    },
+    {
+     "path": "tools/kb19.sh",
+     "desc": "builds the reference, prepares the OS root, runs Kbuild inside the OS and compares"
+    },
+    {
+     "path": "tools/boot19.sh",
+     "desc": "builds the SBI, init and initramfs inside the OS, compares them and boots"
     }
    ],
    "docs": [
@@ -1925,7 +2057,7 @@
     "docs/roadmap.md",
     "docs/SOURCES.md"
    ],
-   "trivia": "The 15 .S units counted from the Kbuild log include three cc-option probes; the real count is 12, two of which assemble an empty standard input (`echo | $(CC) -x assembler -`) for lib-ksyms. nas1 handles that case as an empty input rather than a special one."
+   "trivia": "The kernel banner reads `(stone@stone)` and `#1 Thu Jan 1 00:00:00 UTC 1970` because the build fixes KBUILD_BUILD_USER, KBUILD_BUILD_HOST and KBUILD_BUILD_TIMESTAMP. That is what lets the Image built inside our OS be compared byte for byte with the one built on the host."
   }
  ],
  "tracks": [
@@ -2112,6 +2244,11 @@
      "sub": "cc15am–as"
     },
     {
+     "stage": 18,
+     "label": "ncc1: C89 + the GNU extensions of all 374 Linux units (inline asm, statement expressions, typeof, attributes)",
+     "sub": "ncc1"
+    },
+    {
      "stage": 19,
      "label": "measured: the GNU extensions all 374 Linux units need (statement expressions, typeof, __builtin_*, case ranges, …)",
      "sub": "linux"
@@ -2182,6 +2319,11 @@
      "stage": 17,
      "label": "64 KiB directive lines (pp21)",
      "sub": "pp21"
+    },
+    {
+     "stage": 19,
+     "label": "GCC-compatible options: -I / -isystem / -include / -MMD, hide-set expansion (npp1)",
+     "sub": "npp1"
     }
    ]
   },
@@ -2234,6 +2376,11 @@
      "stage": 17,
      "label": "alloca released when the function returns (cc15ao)",
      "sub": "cc15am–as"
+    },
+    {
+     "stage": 18,
+     "label": "psABI ilp32 straight from the AST, no IR; long functions rebuilt with inverted branches (ncc1)",
+     "sub": "ncc1"
     }
    ]
   },
@@ -2296,6 +2443,11 @@
      "stage": 18,
      "label": "ELF32 ET_REL with .rela / .symtab: HI20, LO12, PCREL, CALL, JAL, BRANCH, ADD64 − SUB64 (nas1)",
      "sub": "nas1"
+    },
+    {
+     "stage": 18,
+     "label": "linker scripts, archives, -r, -shared, PHDRS, --build-id (nld1); ar, nm, objcopy (nar1, nobj1)",
+     "sub": "nld1"
     }
    ]
   },
@@ -2378,6 +2530,11 @@
      "stage": 17,
      "label": "what cc1 named: fstat by descriptor, stable qsort, %.2f rounding, freopen, strtok, strcasecmp, frexp",
      "sub": "libc26"
+    },
+    {
+     "stage": 19,
+     "label": "environ / getenv / setenv (libc27); spawnf, getpid (libc28); rename, popen, mmap, sscanf, getopt (libc29)",
+     "sub": "libc27–29"
     }
    ]
   },
@@ -2470,6 +2627,21 @@
      "stage": 17,
      "label": "2 GiB RAM: the whole 32-bit range above 0x8000_0000 (kernel29)",
      "sub": "kernel29"
+    },
+    {
+     "stage": 18,
+     "label": "our own SBI in M-mode boots Linux in S-mode (sbi1)",
+     "sub": "sbi1"
+    },
+    {
+     "stage": 19,
+     "label": "1,024 argv words (kernel30); environment variables (kernel31)",
+     "sub": "kernel30–31"
+    },
+    {
+     "stage": 19,
+     "label": "file positions shared across spawn, rename, 32 nested spawns (kernel32)",
+     "sub": "kernel32"
     }
    ]
   },
@@ -2522,6 +2694,11 @@
      "stage": 17,
      "label": "sfs4: 103-byte names, depth 12, 473 MB images (128-byte entries)",
      "sub": "sfs4"
+    },
+    {
+     "stage": 19,
+     "label": "compaction when the 512 MiB window fills (kernel32)",
+     "sub": "kernel32"
     }
    ]
   },
@@ -2648,8 +2825,23 @@
      "sub": "nas1"
     },
     {
+     "stage": 18,
+     "label": "Kbuild driven from the host builds vmlinux with ncc1 / nas1 / nld1 / nar1 / nobj1, and it boots",
+     "sub": "ncc1"
+    },
+    {
      "stage": 19,
      "label": "kconf1 (Kconfig reader without flex / bison), the Kbuild invocation log",
+     "sub": "linux"
+    },
+    {
+     "stage": 19,
+     "label": "mk21, sh6, sed4, bc1, hcc — Kbuild's make, recipes, scripts and HOSTCC on our OS",
+     "sub": "mk21 / sh6"
+    },
+    {
+     "stage": 19,
+     "label": "Linux 5.4.302 built inside our OS, Image byte-identical to the host build, and booted (L2)",
      "sub": "linux"
     }
    ]

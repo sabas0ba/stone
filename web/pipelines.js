@@ -166,13 +166,14 @@ export const PIPELINES = {
     stage016: null,     // OS。プレイグラウンドの代わりにターミナル (TERMINALS)
     stage017: null,     // OS の上のツール群。ターミナル (TERMINALS)
     stage018: null,     // nas1 は OS の上のコマンド。ターミナル (TERMINALS)
-    // Stage 19 は Linux 5.4 のソース (約 1.2 GB) を入力にした測定であり，
+    // Stage 19 は Linux 5.4 のソース (約 1.2 GB) を入力にし，stone の OS の上で数時間かけて組む。
     // 素材を repo に入れない決まり (docs/SOURCES.md) なのでブラウザでは走らせない
     stage019: {
-        none: 'Stage 19 has no interactive demo. Its work is measurement against the Linux 5.4.302 '
-            + 'tree (which stays outside the repository, see docs/SOURCES.md): which GNU C extensions '
-            + 'the kernel needs from our compiler, what Kbuild invokes, and a Kconfig reader (`kconf1`). '
-            + 'The compiler generation that answers those measurements is Stage 18 — see the terminal there.',
+        none: 'Stage 19 has no interactive demo. Its input is the Linux 5.4.302 tree, which stays outside '
+            + 'the repository (docs/SOURCES.md), and building it inside our OS takes hours of QEMU time. '
+            + 'The results — 1,461 outputs equal to the host build, a byte-identical `Image`, and the boot '
+            + 'of that `Image` with an SBI, init and initramfs also built inside the OS — are tables in '
+            + 'docs/stage019-linux.md (chapters 12 and 13). The tools it added are listed as artifacts below.',
     },
 };
 
