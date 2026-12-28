@@ -3396,13 +3396,42 @@ static void justsymbols(const char *name)
     }
 }
 
+/* -l<名前>: -L の階層を命令行の順に見て，lib<名前>.a を読む。書庫の読み方は命令行の
+ * 順に依らないので (pull_members)，--start-group は要らない */
+static void readlib(const char *name, char **dirs, int ndir)
+{
+    int i;
+    for (i = 0; i < ndir; i++) {
+        char *p = xmalloc((long)(strlen(dirs[i]) + strlen(name) + 8));
+        FILE *f;
+        sprintf(p, "%s/lib%s.a", dirs[i], name);
+        f = fopen(p, "rb");
+        if (f) {
+            fclose(f);
+            readobj(p);
+            return;
+        }
+        free(p);
+    }
+    fatal("書庫が見つからない: -l", name);
+}
+
 int main(int argc, char **argv)
 {
+    char **dirs = xmalloc((long)(argc + 1) * (long)sizeof(char *));
+    int ndir = 0;
     const char *outname = "a.out", *scriptfile = 0;
     char *script;
     int i, k;
     u32 entry = 0;
     int hasentry = 0, relocatable = 0;
+    /* -L は，後ろに書いたものも前の -l に効く */
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-L") == 0 && i + 1 < argc)
+            dirs[ndir++] = argv[++i];
+        else if (strncmp(argv[i], "-L", 2) == 0 && argv[i][2])
+            dirs[ndir++] = argv[i] + 2;
+    }
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "-o") == 0 && i + 1 < argc)
@@ -3437,6 +3466,10 @@ int main(int argc, char **argv)
                   || strcmp(a, "-Map") == 0
                   || strcmp(a, "-u") == 0 || strcmp(a, "-y") == 0) && i + 1 < argc)
             i++;    /* 別の引数を取る選択肢 (-z noexecstack など) は引数ごと無視する */
+        else if (strcmp(a, "-l") == 0 && i + 1 < argc)
+            readlib(argv[++i], dirs, ndir);
+        else if (strncmp(a, "-l", 2) == 0 && a[2])
+            readlib(a + 2, dirs, ndir);
         else if (a[0] == '-')
             ;   /* -melf32lriscv / --no-warn-rwx-segments / --start-group などは無視する */
         else
