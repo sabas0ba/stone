@@ -26,6 +26,7 @@ GCC 7.5.0 を訳す C++ の処理系の設計を記録する。受ける C++ の
 | `nld2` | `nld1` に，同じ名前の group を 1 つだけ残す処理を足す。`-L` と `-l` を受ける |
 | `kernel33` | `kernel32` の fd をすべて「開いたファイルの記述」の番号で持ち，`dup` (23) と `dup3` (24) を足す。`collect2` がリンカの出力をファイルで受けるために使う |
 | ドライバ | GCC の `xgcc`・`xg++`・`collect2` をそのまま使う (H10)。子の起動は，`fork` を使わない `pex-djgpp.c` (libiberty) にし，それが要る `spawnve` などを `libc30` の `process.h` に置く。それまでは台本 (`tools/gen20.sh`) が段を順に呼ぶ |
+| `sh7`・`sed5` | `sh6`・`sed4` に，autoconf の `configure` が使う形を足す。シェルは fd 3〜9 の付け替え，IFS による分割，`break`・`continue`，式として読む `test`，`grep` の選択肢，`ls`。`sed` は `t`・`T`・`h H g G x`・`a i c` と空の正規表現 |
 | `predef-ncc2.h` | ncc2 が前もって定義するマクロ。`ncc1` と同じく GCC 4.6.4 と名乗る。`__OPTIMIZE__` は定義しない |
 | `libc30` | libc29 を psABI で組める形にしたもの。可変長引数・`alloca`・`offsetof` は処理系の組込みを使い，起動と syscall の入口は `.s` で書く。C++ から使えるように原型に `const` を付け，見出しを `extern "C"` で包む。FILE は 4 KiB の緩衝を持ち，`exit` と `spawn` の前に出す。割付けは `app30.lds`。GCC が呼ぶ 64 bit のシフト・乗算・比較と，桁を数える関数 (libgcc の一部) を `gccrt.c` に置く |
 | `libsf1` | 浮動小数点の実行時 (`__adddf3`・`__muldf3`・`__fixdfsi` など。`float` と `double`)。ncc2 はその呼出しを出す。算法は `sf1.h` に 1 つだけ置き，ncc2 の定数の畳込みと共用する |
@@ -150,6 +151,7 @@ G6 の後は，生成物を使って cc1 を組む。cc1 の C++ の単位は 43
 | H9 | H7 の cc1plus に，stone の OS の上で前処理もさせる。定義済みマクロは GCC 自身のものを使う | GCC の単位 6 つを元のソースから訳した `.s` が，host の cc1plus のものとバイト単位で一致する |
 | H10 | GCC のドライバ (`xgcc`・`xg++`・`collect2`) を stone の OS で走らせ，1 つの命令でソースから実行形式まで作る | C と C++ の試験が期待と同じ出力を出し，誤ったソースの診断と終了コードが host の `xgcc` と一致する |
 | H11 | `libgcc` を GCC のソースから作り，GCC を `/usr/local` に据え付けた形で走らせる | `gcc prog.c` と `g++ prog.cc` で作ったものが期待と同じ出力を出し，据え付けた `gcc` が stone の OS の上で作った `libgcc` の `.o` 123 個が，host の cc1 と `nas2` で作ったものとバイト単位で一致する |
+| H12 | GCC の部品 (libiberty) を，stone の OS の上の `configure` と `make` で組む | `configure` の結果が，host の dash と GNU の道具で走らせたものと一致する (`sh7`・`sed5` を host で走らせて比べる)。stone の OS の上で `configure` と `make` が終わる |
 
 cc1 の構成と比べ方は次のとおり決める。
 

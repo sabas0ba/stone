@@ -31,6 +31,7 @@
 #   gen20.sh libgcc      libgcc.a と crtbegin.o・crtend.o を作る
 #   gen20.sh installed   GCC を /usr/local に据え付けた形の stone の OS で，gcc と g++ を走らせる
 #   gen20.sh libgcc-self 据え付けた gcc に，stone の OS の上で libgcc を作らせて比べる
+#   gen20.sh autoconf    据え付けた gcc と stone のシェルで，libiberty を configure と make で組む
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -589,6 +590,63 @@ libgcc_self() {
     done < "$work/libgcc/parts"
     echo "libgcc: $n / $(grep -c . "$work/libgcc/parts") 個の .o が一致"
     return $rc
+}
+
+# 据え付けた gcc と stone のシェル・道具で，libiberty を configure と make で組む。
+# configure は機種の名前だけで fork を使う pex-unix を選ぶので，その 1 行だけを
+# pex-djgpp に書き換える (link-driver と同じ理由)。できた書庫と結合した試験 (tests/stage020/gcc/iberty.c) の出力を host と比べる
+autoconf() {
+    d="$work/autoconf"
+    rm -rf "$d"
+    mkdir -p "$d/root/bin" "$d/root/w/b" "$d/root/w/s/config" "$d/root/w/s/libiberty/testsuite"
+    sysroot "$d/root"
+    x="$d/root/bin"
+    sh tools/ncc20.sh app "$work/lib" "$d/sh" stage020/sh7.c stage017/re2.c
+    sh tools/ncc20.sh app "$work/lib" "$x/sed" stage020/sed5.c stage017/re2.c
+    sh tools/ncc20.sh app "$work/lib" "$x/awk" stage017/awk1.c stage017/re2.c stage017/awkfmt1.c
+    sh tools/ncc20.sh app "$work/lib" "$x/make" stage019/mk21.c
+    rm -f "$x"/*.[iso]
+    # configure が実行ファイルとして探すものと，install-sh が経路で呼ぶもの
+    for t in sh grep egrep fgrep ls cat rm cp mv mkdir expr; do cp "$d/sh" "$x/$t"; done
+    cp -r "$src/include" "$d/root/w/s/"
+    cp "$src/config.sub" "$src/config.guess" "$src/install-sh" "$src/missing" \
+        "$src/mkinstalldirs" "$d/root/w/s/"
+    find "$src/libiberty" -maxdepth 1 -type f -exec cp '{}' "$d/root/w/s/libiberty/" ';'
+    cp "$src/libiberty/testsuite/Makefile.in" "$d/root/w/s/libiberty/testsuite/"
+    cp tests/stage020/gcc/iberty.c "$d/root/w/"
+    cat > "$d/root/all.sh" <<'EOF'
+PATH=/usr/local/bin:/bin CONFIG_SHELL=/bin/sh
+export PATH CONFIG_SHELL
+cd /w/b
+t=riscv32-unknown-elf
+sed 's/pexecute=pex-unix/pexecute=pex-djgpp/' ../s/libiberty/configure > c.new
+mv c.new ../s/libiberty/configure
+/bin/sh ../s/libiberty/configure --srcdir=../s/libiberty --build=$t --host=$t \
+    CFLAGS='-O2 -DO_BINARY=0 -DO_TEXT=0' > conf.log 2>&1
+echo "configure $?"
+make > make.log 2>&1
+echo "make $?"
+gcc -w -DHAVE_CONFIG_H -I. -I../s/include -o t ../iberty.c libiberty.a
+echo "link $?"
+./t > t.out
+echo "run $?"
+EOF
+    echo '/bin/sh /all.sh' > "$d/root/boot"
+    hb=$(echo "$ref"/obj/build-*/libiberty)
+    "$HOSTCC" -w -DHAVE_CONFIG_H -I"$hb" -I"$src/include" -funsigned-char -o "$d/host" \
+        tests/stage020/gcc/iberty.c "$hb/libiberty.a" || die "ホストで組めない: iberty.c"
+    "$d/host" > "$d/want"
+    STONE_QEMU_TIMEOUT=${STONE_QEMU_TIMEOUT:-3600} OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} \
+        OS18_IMGSIZE=268435456 OS18_MAXENT=4096 sh tools/os18.sh run "$d/root" "$d/out"
+    if [ "$(tr '\n' ' ' < "$d/out.console")" = 'configure 0 make 0 link 0 run 0 ' ] \
+        && cmp -s "$d/want" "$d/out/w/b/t.out"; then
+        echo "autoconf: configure の検査 $(grep -c '^checking' "$d/out/w/b/conf.log") 項目と make が通り，libiberty.a が host と同じ結果を出す"
+        return 0
+    fi
+    head -20 "$d/out.console"
+    tail -5 "$d/out/w/b/conf.log" "$d/out/w/b/make.log" 2> /dev/null
+    echo "FAIL  autoconf"
+    return 1
 }
 
 # 単位の表 $1 (cc1・cc1c) を，前処理した大きさの合計が self_max を超えないように
@@ -1204,6 +1262,7 @@ driver) driver ;;
 libgcc) libgcc ;;
 libgcc-self) libgcc_self ;;
 installed) installed ;;
+autoconf) autoconf ;;
 self) self ;;
 self-batch) self_batch "$1" ;;
 self-link) self_link ;;
@@ -1234,5 +1293,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | link-driver | driver | libgcc | libgcc-self | installed | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | link-driver | driver | libgcc | libgcc-self | installed | autoconf | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac
