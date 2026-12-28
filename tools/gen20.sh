@@ -840,7 +840,8 @@ END
             /: Leaving directory / { n--; go(); next }
             { sub(/^libtool: compile:  /, "") }
             /^(source=.* libtool=no .*)?g(cc|\+\+) .* -c / { print }
-            function go(  t) { t = dir[n]; sub(/^\/w\/b/, "", t); print "cd \"$TOP" t "\"" }' "$1"
+            function go(  t) { t = dir[n]; sub(/^\/w\/b/, "", t); print "cd \"$TOP" t "\"" }' "$1" \
+            | sed "s|-I/w/|-I$(dirname "$2")/|g"    # MPFR と MPC に渡した見出しの置き場
     } > "$4/replay.sh"
     (cd "$4/b" && TOP="$PWD" REF="$ref/obj/gcc" NAS="$h/nas2" CINC="$libc" CXXINC="$cxx" bash "$4/replay.sh" > ../log 2>&1) \
         || { tail -3 "$4/log"; echo "FAIL  命令を host で走らせられない ($4/log)"; return 1; }
