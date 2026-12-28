@@ -9,7 +9,7 @@
 #   mk22.sh stone <作業> <mk22> <sh7>
 #                           tests/stage020/mk の記述を stone の OS の上で走らせ，期待と比べる
 #   mk22.sh parts <作業>    GCC の部品と GMP・MPFR・MPC の Makefile を GNU make と mk22 の
-#                           -n で読ませ，出力を比べる (<作業> は sh7.sh configure の作業)
+#                           -n で読ませ，出力を比べる (<作業> は sh7.sh configure の作業の conf)
 #   mk22.sh gcc <作業>      gcc/ の all を GNU make と mk22 で最後まで回し，命令の記録・画面の
 #                           出力・作られた木を比べる。生成器だけを本物の gcc で訳し，ほかの
 #                           訳しと結合は出力を置くだけの代役にする
