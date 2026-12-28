@@ -767,15 +767,31 @@ EOF
         echo "FAIL  gcc-gen"
         return 1
     fi
-    n=0 bad=0
+    gcc_gen_check "$b"
+}
+
+# $1 の gen.list にあるものを host の基準と比べる。違ってよいのは次の 2 つだけである。
+#   - ソースの経路
+#   - insn-recog.c の HOST_WIDE_INT の定数の接尾辞。host では long (L)，32 bit の stone では
+#     long long (LL) になる
+# 中身の無い gt-*.h は gengtype が作らない。両方に無いことを確かめて別に数える
+gcc_gen_check() {
+    n=0 none=0 bad=0
+    LC_ALL=C sort -u "$1/gen.list" > "$1/gen.names"
     while read -r f; do
         case "$f" in */s/gcc/*) continue ;; esac
+        if [ ! -e "$1/$f" ] && [ ! -e "$ref/obj/gcc/$f" ]; then
+            case "$f" in gt-*.h) none=$((none + 1)); continue ;; esac
+            [ ! -e "$src/gcc/$f" ] || continue      # 生成物でなく，VPATH で見つかるソース
+        fi
         n=$((n + 1))
-        # 違ってよいのはソースの経路だけ
-        sed "s|$src|../s|g" "$ref/obj/gcc/$f" | cmp -s - "$b/$f" || { echo "FAIL  $f"; bad=1; }
-    done < "$b/gen.list"
+        x=
+        [ "$f" != insn-recog.c ] || x='s/^\( *case -*[0-9][0-9]*\)L:/\1LL:/; s/\(XWINT (x[0-9]*, 0) [!=]= -*[0-9][0-9]*\)L)/\1LL)/'
+        { sed "s|$src|../s|g; $x" "$ref/obj/gcc/$f" | cmp -s - "$1/$f"; } 2> /dev/null \
+            || { echo "FAIL  $f"; bad=1; }
+    done < "$1/gen.names"
     [ "$bad" = 0 ] && [ "$n" -gt 0 ] || return 1
-    echo "gcc-gen: 生成器 $(find "$b/build" -name 'gen*' ! -name '*.o' -type f | grep -c .) 個を組んで走らせ，$n 個のファイルが基準と一致する"
+    echo "gcc-gen: 生成器 $(find "$1/build" -name 'gen*' ! -name '*.*' -type f | grep -c .) 個を組んで走らせ，$n 個のファイルが基準と一致する (両方で作られない gt-*.h が $none 個)"
 }
 
 # make の記録 $1 から訳しの命令を取り出し，host の cc1・cc1plus と nas2 で走らせる。ソースは
@@ -1592,6 +1608,7 @@ installed) installed ;;
 autoconf) autoconf ;;
 gcc-conf) gcc_conf ;;
 gcc-gen) gcc_gen ;;
+gcc-gen-check) gcc_gen_check "$work/gccgen/out/w/b" ;;
 part-self) part_self "$1" ;;
 parts-self) parts_self "$@" ;;
 self) self ;;
