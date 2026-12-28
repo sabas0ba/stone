@@ -8,6 +8,7 @@
 #   sh7       sh6 に，autoconf の configure が使う形を足したシェルと道具
 #   awk2      awk1 に，8 進の逃がしを足した awk
 #   sed5      sed4 に，同じく t・h・G などの命令を足した sed
+#   mk22      mk21 に，接尾辞規則・vpath・中間のファイルを足した make
 #   kernel33  kernel32 に，fd の複製 (dup・dup3) を足したカーネル
 #   nld2      nld1 に，同じ名前の group を 1 つだけ残す処理を足したリンカ
 #
@@ -48,7 +49,7 @@ self20_run() {
     objs=
     {
         for f in $(cd "$d/root" && ls s/libsf1.c s/cxxrt1/rt.c s/libc30/src/*.c \
-            s/libc30/posix/*.c s/libc30/src/*.s s/libc30/posix/*.s s/ncc2.c s/sh7.c s/sed5.c s/awk2.c \
+            s/libc30/posix/*.c s/libc30/src/*.s s/libc30/posix/*.s s/ncc2.c s/sh7.c s/sed5.c s/awk2.c s/mk22.c \
             s/re2.c s/awkfmt1.c | grep -v src/morecore); do
             o=o/$(echo "${f#s/}" | tr / _)
             case $f in
@@ -61,7 +62,7 @@ self20_run() {
             esac
             echo "echo \"rc $o \$?\""
             case $f in
-            s/ncc2.c | s/sh7.c | s/sed5.c | s/awk2.c | s/re2.c | s/awkfmt1.c) ;;
+            s/ncc2.c | s/sh7.c | s/sed5.c | s/awk2.c | s/mk22.c | s/re2.c | s/awkfmt1.c) ;;
             *) objs="$objs $o" ;;
             esac
         done
@@ -69,10 +70,13 @@ self20_run() {
         echo 'echo "rc o/libc30.a $?"'
         echo 'nld2 -T s/app30.lds -o o/ncc2 o/libc30_posix_crt0_s.o o/ncc2.o o/libc30.a'
         echo 'echo "rc o/ncc2 $?"'
-        for p in sh7 sed5 awk2; do
-            x=
-            [ $p = awk2 ] && x=' o/awkfmt1.o'
-            echo "nld2 -T s/app30.lds -o o/$p o/libc30_posix_crt0_s.o o/$p.o o/re2.o$x o/libc30.a"
+        for p in sh7 sed5 awk2 mk22; do
+            case $p in
+            awk2) x=' o/re2.o o/awkfmt1.o' ;;
+            mk22) x= ;;
+            *) x=' o/re2.o' ;;
+            esac
+            echo "nld2 -T s/app30.lds -o o/$p o/libc30_posix_crt0_s.o o/$p.o$x o/libc30.a"
             echo "echo \"rc o/$p \$?\""
         done
     } > "$d/root/go.sh"
@@ -83,7 +87,7 @@ self20_run() {
         return 1
     fi
     cp "$d/out/o/ncc2" "$d/out/o/ncc2.i" "$d/out/o/ncc2.s" "$d/out/o/sh7" "$d/out/o/sed5" \
-        "$d/out/o/awk2" tmp/build/
+        "$d/out/o/awk2" "$d/out/o/mk22" tmp/build/
 }
 
 build_stage020() {
@@ -103,7 +107,7 @@ build_stage020() {
                tools/ld18.sh \
             -- prog20_run $p $p || return 1
     done
-    step ncc2 ncc2 ncc2.i ncc2.s sh7 sed5 awk2 \
+    step ncc2 ncc2 ncc2.i ncc2.s sh7 sed5 awk2 mk22 \
         -- stage017/re2.c stage017/re2.h stage017/awkfmt1.c stage017/awkfmt1.h stage020/*.c stage020/*.h stage020/app30.lds stage020/cxxrt1/rt.c \
            stage020/libc30/include/*.h stage020/libc30/include/sys/*.h \
            stage020/libc30/src/*.[cs] stage020/libc30/posix/*.[cs] \
@@ -117,7 +121,7 @@ build_stage020() {
 
 do_stage020() {
     # shellcheck disable=SC2046
-    run_stage stage020 ncc2s nas2 nld2 ncc2 sh7 sed5 awk2 kernel33.bin \
+    run_stage stage020 ncc2s nas2 nld2 ncc2 sh7 sed5 awk2 mk22 kernel33.bin \
         -- $(find stage020 -type f ! -name '*.license' | LC_ALL=C sort) \
            tmp/build/stage019.stamp tools/build/stage020.sh tools/bundle.sh \
            tools/ld18.sh
