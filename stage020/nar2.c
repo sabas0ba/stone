@@ -1,11 +1,12 @@
 /* nar2.c --- 書庫の第 2 世代 (Stage 20 の H15。docs/stage020-cxx.md 6 章)
  *
  * nar1 (stage018/nar1.c。docs/stage018-ncc.md 6.3) の全文複製に，GCC の Makefile が
- * 使う `ar cru` の修飾 u を足した。
+ * 使う `ar cru` の修飾 u と，libtool が使う `ar cq` の操作 q を足した。
  *
  *   nar2 <操作>[<修飾>...] <書庫> [<メンバ>...]
  *
  *   r    メンバを足す / 同じ名前のものを差し替える (書庫が無ければ作る)
+ *   q    メンバを末尾に足す (同じ名前のものがあっても差し替えない)
  *   t    メンバの名前を並べる
  *   修飾 c (作る時に黙る)・D (時刻・uid・gid を 0 に，権限を 644 に)・
  *        P (メンバの名前に経路をそのまま使う)・T (thin)・s (記号表を書く)・
@@ -56,7 +57,7 @@ struct member {
 
 static struct member *mem;
 static int nmem, cmem;
-static int thin, dosym = 1, quiet, det, fullpath;
+static int thin, dosym = 1, quiet, det, fullpath, append;
 
 static void die(const char *m, const char *a)
 {
@@ -197,7 +198,7 @@ static char *relpath(const char *fromdir, const char *to)
 static void addmember(const char *path, const char *src, unsigned char *data, long size)
 {
     int i;
-    for (i = 0; i < nmem; i++)
+    for (i = 0; i < nmem && !append; i++)
         if (strcmp(mem[i].path, path) == 0) {
             /* 差し替え */
             mem[i].src = xstrdup(src);
@@ -553,6 +554,7 @@ int main(int argc, char **argv)
     for (; *ops; ops++)
         switch (*ops) {
         case 'r':
+        case 'q':
         case 't':
             if (op)
                 die("操作が 2 つある", argv[1]);
@@ -587,6 +589,7 @@ int main(int argc, char **argv)
         }
     if (!op)
         die("操作が無い", argv[1]);
+    append = op == 'q';
     archive = argv[2];
     ardir = dirof(archive);
     old = readfile(archive, &size);

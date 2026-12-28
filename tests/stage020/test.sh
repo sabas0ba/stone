@@ -320,6 +320,20 @@ fi
 section "mk22: GCC の Makefile を読む make"
 
 if [ -n "$hostcc" ]; then
+    # nar2 の q は同じ名前のメンバも末尾に足し，u の付いた r は差し替える
+    rm -rf "$out/nar2"
+    mkdir -p "$out/nar2/d"
+    (
+        cd "$out/nar2" || exit 1
+        "$hostcc" -std=c89 -pedantic -Wno-long-long -Wall -Wextra -Werror -o nar2 "$repo_root/stage020/nar2.c" || exit 1
+        echo a > a; echo b > b; echo A > d/a
+        ./nar2 cq q.a a b && ./nar2 cq q.a d/a b && ./nar2 t q.a | tr '\n' ' '
+        ./nar2 cru r.a a b && ./nar2 cru r.a d/a && ./nar2 t r.a | tr '\n' ' '
+        grep -c '^A$' r.a
+        grep -c '^a$' r.a
+    ) > "$out/nar2/log" 2>&1
+    [ "$(tr '\n' ' ' < "$out/nar2/log")" = 'a b a b a b 1 0 ' ]
+    report $? "host: nar2 が C89 で警告なしに組め，ar の cq と cru の振舞いをする"
     sh tools/mk22.sh check-host "$out/mk22" > "$out/mk22h.log" 2>&1
     report $? "host: mk22 が C89 で警告なしに組め，mk21 の試験と，接尾辞規則・vpath・中間のファイルの試験が GNU make と同じ出力を出す"
     sh tools/mk22.sh stone "$out/mk22s" tmp/build/mk22 tmp/build/sh7 > "$out/mk22s.log" 2>&1
