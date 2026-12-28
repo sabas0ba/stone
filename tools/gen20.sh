@@ -858,10 +858,10 @@ part_self() {
         cp -a "$src/include" "$src/$1" "$d/root/w/s/"
         find "$src" -maxdepth 1 -type f ! -name 'ChangeLog*' ! -name 'configure*' ! -name 'Makefile*' \
             ! -name '*.tar*' -size -400k -exec cp -p '{}' "$d/root/w/s/" ';'
+        rm -rf "$d/root/w/s/$1"/po "$d/root/w/s/$1"/ChangeLog* "$d/root/w/s/$1"/testsuite \
+            "$d/root/w/s/$1"/contrib "$d/root/w/s/$1"/examples
         ;;
     esac
-    rm -rf "$d/root/w/s/$1"/po "$d/root/w/s/$1"/ChangeLog* "$d/root/w/s/$1"/testsuite \
-        "$d/root/w/s/$1"/contrib "$d/root/w/s/$1"/examples
     case "$1" in
     libcpp) x=--disable-nls ;;
     mpfr | mpc)
