@@ -819,6 +819,7 @@ set -e
 END
         awk '
             BEGIN { dir[0] = "/w/b" }
+            /^== resumed$/ { n = 0; go(); next }
             /: Entering directory / { split($0, q, "\047"); dir[++n] = q[2]; go(); next }
             /: Leaving directory / { n--; go(); next }
             { sub(/^libtool: compile:  /, "") }
@@ -840,11 +841,71 @@ part_lib() {
     for f in "$@"; do cp "$o/$f" "$d/root/w/$l/"; done
 }
 
+# $1 の走りが configure の後，make の途中で打ち切られ，根が取り出せているか
+part_unfinished() {
+    [ -d "$1/out/w/b" ] && [ -s "$1/make.cmd" ] && grep -q '^configure 0$' "$1/out.console" \
+        && ! grep -q '^make ' "$1/out.console"
+}
+
+# 部品 $2 の根 $1/root を走らせる。GMP は 1 時間を超えるので，40 分で区切って取り出し，
+# その根から make を続ける (済んだものは make が飛ばす)。$3 が cont なら続きから始める。
+# 途中で止まっても，STONE_GEN20_RESUME=1 で最後に取り出した所から続けられる
+part_run() {
+    k=0
+    # 続きの走りの途中で落ちた時は out が無く，根がその続きの始まりになっている
+    if [ "${3:-}" != cont ] || [ ! -d "$1/out" ]; then part_os "$1"; fi
+    while part_unfinished "$1" && [ "$k" -lt 8 ]; do
+        k=$((k + 1))
+        echo "$2: make の続きを走らせる ($k)" >&2
+        rm -rf "$1/root"
+        mv "$1/out" "$1/root"
+        {
+            echo 'PATH=/usr/local/bin:/bin; export PATH; cd /w/b; echo "configure 0"'
+            echo 'echo "== resumed" >> make.log'
+            cat "$1/make.cmd"
+            echo 'echo "make $?"'
+        } > "$1/root/all.sh"
+        : > "$1/cont"
+        part_os "$1"
+    done
+}
+
+part_os() {
+    STONE_QEMU_TIMEOUT=${STONE_GEN20_SLICE:-2400} OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} \
+        OS18_IMGSIZE=536870912 OS18_MAXENT=8192 sh tools/os18.sh run "$1/root" "$1/out"
+}
+
+# 部品 $2 の結果 $1/out を確かめる
+part_check() {
+    b="$1/out/w/b"
+    if [ "$(tr '\n' ' ' < "$1/out.console")" != 'configure 0 make 0 ' ]; then
+        head -5 "$1/out.console"
+        tail -5 "$b/conf.log" "$b/make.log" 2> /dev/null || true
+        echo "FAIL  $2"
+        return 1
+    fi
+    replay "$b/make.log" "$1/root/w/s" "$b" "$1/ref" || return 1
+    n=0 bad=0
+    (cd "$b" && find . -name '*.o') > "$1/list"
+    while read -r f; do
+        n=$((n + 1))
+        cmp -s "$b/$f" "$1/ref/b/$f" || { echo "FAIL  $2/$f"; bad=1; }
+    done < "$1/list"
+    [ "$bad" = 0 ] && [ "$n" -gt 0 ] || return 1
+    echo "ok    $2: configure の検査 $(grep -c '^checking' "$b/conf.log") 項目と make が通り，.o $n 個が一致する"
+}
+
 # 部品 $1 (libcpp・libdecnumber・libbacktrace・zlib・gmp・mpfr・mpc) を，stone の OS の上の configure と
 # make で組む。訳すのは据え付けた gcc である。できた .o を，make の出した命令を host の
 # cc1・cc1plus と nas2 で走らせたもの (replay) と比べる
 part_self() {
     d="$work/parts/$1"
+    if [ "${STONE_GEN20_RESUME:-}" = 1 ] \
+        && { part_unfinished "$d" || grep -qs '^make 0$' "$d/out.console" || [ -e "$d/cont" ]; }; then
+        part_run "$d" "$1" cont
+        part_check "$d" "$1"
+        return
+    fi
     rm -rf "$d"
     mkdir -p "$d"
     cp -r "$work/parts/base/root" "$d/root"
@@ -893,24 +954,9 @@ make $mk > make.log 2>&1
 echo "make \$?"
 END
     echo '/bin/sh /all.sh' > "$d/root/boot"
-    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=536870912 OS18_MAXENT=8192 \
-        sh tools/os18.sh run "$d/root" "$d/out"
-    b="$d/out/w/b"
-    if [ "$(tr '\n' ' ' < "$d/out.console")" != 'configure 0 make 0 ' ]; then
-        head -5 "$d/out.console"
-        tail -5 "$b/conf.log" "$b/make.log" 2> /dev/null
-        echo "FAIL  $1"
-        return 1
-    fi
-    replay "$b/make.log" "$d/root/w/s" "$b" "$d/ref" || return 1
-    n=0 bad=0
-    (cd "$b" && find . -name '*.o') > "$d/list"
-    while read -r f; do
-        n=$((n + 1))
-        cmp -s "$b/$f" "$d/ref/b/$f" || { echo "FAIL  $1/$f"; bad=1; }
-    done < "$d/list"
-    [ "$bad" = 0 ] && [ "$n" -gt 0 ] || return 1
-    echo "ok    $1: configure の検査 $(grep -c '^checking' "$b/conf.log") 項目と make が通り，.o $n 個が一致する"
+    echo "make $mk >> make.log 2>&1" > "$d/make.cmd"
+    part_run "$d" "$1"
+    part_check "$d" "$1"
 }
 
 # 部品を並べて組む。土台 (据え付けた GCC と stone のシェル・道具) は 1 度だけ作る
