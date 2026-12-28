@@ -325,7 +325,7 @@ if [ -n "$hostcc" ]; then
     mkdir -p "$out/nar2/d"
     (
         cd "$out/nar2" || exit 1
-        "$hostcc" -std=c89 -pedantic -Wno-long-long -Wall -Wextra -Werror -o nar2 "$repo_root/stage020/nar2.c" || exit 1
+        "${HOSTCC:-gcc}" -std=c89 -pedantic -Wno-long-long -Wall -Wextra -Werror -o nar2 "$repo_root/stage020/nar2.c" || exit 1
         echo a > a; echo b > b; echo A > d/a
         ./nar2 cq q.a a b && ./nar2 cq q.a d/a b && ./nar2 t q.a | tr '\n' ' '
         ./nar2 cru r.a a b && ./nar2 cru r.a d/a && ./nar2 t r.a | tr '\n' ' '
