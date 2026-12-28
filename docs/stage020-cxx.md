@@ -152,7 +152,7 @@ G6 の後は，生成物を使って cc1 を組む。cc1 の C++ の単位は 43
 | H10 | GCC のドライバ (`xgcc`・`xg++`・`collect2`) を stone の OS で走らせ，1 つの命令でソースから実行形式まで作る | C と C++ の試験が期待と同じ出力を出し，誤ったソースの診断と終了コードが host の `xgcc` と一致する |
 | H11 | `libgcc` を GCC のソースから作り，GCC を `/usr/local` に据え付けた形で走らせる | `gcc prog.c` と `g++ prog.cc` で作ったものが期待と同じ出力を出し，据え付けた `gcc` が stone の OS の上で作った `libgcc` の `.o` 123 個が，host の cc1 と `nas2` で作ったものとバイト単位で一致する |
 | H12 | GCC の部品 (libiberty) を，stone の OS の上の `configure` と `make` で組む | `configure` の結果が，host の dash と GNU の道具で走らせたものと一致する (`sh7`・`sed5` を host で走らせて比べる)。stone の OS の上で `configure` と `make` が終わる |
-| H13 | GCC の最上位・`gcc/`・`libcpp`・`libdecnumber`・`libbacktrace`・`zlib`・GMP・MPFR・MPC の `configure` を stone のシェルと道具で走らせる | 作られた見出し (`auto-host.h` など) が，host の dash と GNU の道具で走らせたものとバイト単位で一致する |
+| H13 | GCC の最上位・`gcc/`・`libcpp`・`libdecnumber`・`libbacktrace`・`zlib`・GMP・MPFR・MPC の `configure` を stone のシェルと道具で走らせる | 作られた見出し (`auto-host.h` など) が，host の dash と GNU の道具で走らせたものとバイト単位で一致する。`gcc/` は stone の OS の上でも走らせ，`auto-host.h` の定義が基準と一致する |
 
 cc1 の構成と比べ方は次のとおり決める。
 
