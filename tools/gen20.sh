@@ -708,7 +708,9 @@ EOF
     echo '/bin/sh /all.sh' > "$d/root/boot"
     OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=8192 \
         sh tools/os18.sh run "$d/root" "$d/out"
-    grep '^#define' "$work/gcc/auto-host.h" | LC_ALL=C sort > "$d/want"
+    # 生成器の基準 (tools/gcc7.sh の build) に合わせて lto を足したので，config のものに無い
+    # ENABLE_LTO が増える
+    { grep '^#define' "$work/gcc/auto-host.h"; echo '#define ENABLE_LTO 1'; } | LC_ALL=C sort > "$d/want"
     grep '^#define' "$d/out/w/b/auto-host.h" 2> /dev/null | LC_ALL=C sort > "$d/got"
     if [ "$(cat "$d/out.console")" = 'configure 0' ] && [ -s "$d/want" ] && cmp -s "$d/want" "$d/got"; then
         echo "gcc-conf: 検査 $(grep -c '^checking' "$d/out/w/b/conf.log") 項目が通り，auto-host.h の定義 $(grep -c . "$d/got") 行が基準と一致する"
