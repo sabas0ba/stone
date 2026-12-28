@@ -606,11 +606,11 @@ autoconf() {
     x="$d/root/bin"
     sh tools/ncc20.sh app "$work/lib" "$d/sh" stage020/sh7.c stage017/re2.c
     sh tools/ncc20.sh app "$work/lib" "$x/sed" stage020/sed5.c stage017/re2.c
-    sh tools/ncc20.sh app "$work/lib" "$x/awk" stage017/awk1.c stage017/re2.c stage017/awkfmt1.c
+    sh tools/ncc20.sh app "$work/lib" "$x/awk" stage020/awk2.c stage017/re2.c stage017/awkfmt1.c
     sh tools/ncc20.sh app "$work/lib" "$x/make" stage019/mk21.c
     rm -f "$x"/*.[iso]
     # configure が実行ファイルとして探すものと，install-sh が経路で呼ぶもの
-    for t in sh grep egrep fgrep ls cat rm cp mv mkdir expr; do cp "$d/sh" "$x/$t"; done
+    for t in sh grep egrep fgrep ls cat rm cp mv mkdir expr true false; do cp "$d/sh" "$x/$t"; done
     cp -r "$src/include" "$d/root/w/s/"
     cp "$src/config.sub" "$src/config.guess" "$src/install-sh" "$src/missing" \
         "$src/mkinstalldirs" "$d/root/w/s/"
