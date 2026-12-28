@@ -40,10 +40,10 @@ die() { echo "ncc20.sh: $*" >&2; exit 1; }
 build_host() {
     mkdir -p "$h"
     # shellcheck disable=SC2086
-    for p in stage018/nar1 stage018/ncc1 stage020/ncc2 stage020/nas2 stage020/nld2; do
+    for p in stage018/nar1 stage020/nar2 stage018/ncc1 stage020/ncc2 stage020/nas2 stage020/nld2; do
         "$HOSTCC" $cflags -o "$h/${p#*/}" "$p.c" || die "組めない: $p.c"
     done
-    echo "built $h/{nas2,nld2,nar1,ncc1,ncc2}" >&2
+    echo "built $h/{nas2,nld2,nar1,nar2,ncc1,ncc2}" >&2
 }
 
 sf() {

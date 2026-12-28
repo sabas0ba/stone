@@ -435,6 +435,10 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
             grep '^FAIL' "$out/$k.log" | head -10
             report $r "$(tail -1 "$out/$k.log")"
         done
+        sh tools/gen20.sh parts-self libcpp libdecnumber libbacktrace zlib > "$out/parts.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/parts.log"
+        report $r "parts: 据え付けた gcc と stone のシェル・make で，libcpp・libdecnumber・libbacktrace・zlib を組む"
         sh tools/gen20.sh stage3 > "$out/stage3.log" 2>&1
         r=$?
         grep '^FAIL' "$out/stage3.log" | head -10

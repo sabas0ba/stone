@@ -33,6 +33,9 @@
 #   gen20.sh libgcc-self 据え付けた gcc に，stone の OS の上で libgcc を作らせて比べる
 #   gen20.sh autoconf    据え付けた gcc と stone のシェルで，libiberty を configure と make で組む
 #   gen20.sh gcc-conf    gcc/ の configure を stone の OS の上で走らせ，auto-host.h を比べる
+#   gen20.sh parts-self <部品>...
+#                        libcpp などを stone の OS の上の configure と make で組み，.o を
+#                        boot のものと比べる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -494,7 +497,7 @@ sysroot() {
     cp "$work/bin/cc1.gcc" "$x/cc1"
     cp "$work/bin/cc1plus.gcc" "$x/cc1plus"
     cp "$work/bin/collect2" "$x/"
-    for q in nas2:as nld2:ld nar1:ar; do
+    for q in nas2:as nld2:ld nar2:ar; do
         f=stage020/${q%:*}.c
         [ -f "$f" ] || f=stage018/${q%:*}.c
         sh tools/ncc20.sh app "$work/lib" "$work/libgcc/${q%:*}" "$f"
@@ -707,6 +710,110 @@ EOF
     tail -3 "$d/out/w/b/conf.log"
     echo "FAIL  gcc-conf"
     return 1
+}
+
+# make の記録 $1 から訳しの命令を取り出し，host の cc1・cc1plus と nas2 で走らせる。ソースは
+# $2，設定した階層は $3 (見出しだけを使う)。同じ相対の経路になるよう $4/s と $4/b に置く
+replay() {
+    rm -rf "$4"
+    mkdir -p "$4/b"
+    ln -s "$2" "$4/s"
+    (cd "$3" && find . -name '*.h' -type f) | while read -r f; do
+        mkdir -p "$4/b/$(dirname "$f")"
+        cp "$3/$f" "$4/b/$f"
+    done
+    {
+        cat <<'END'
+# ドライバが cc1 に渡さないものと，依存の記録の旗を除いて訳す
+one() {
+    p=$1 out=
+    shift
+    n=$#
+    while [ "$n" -gt 0 ]; do
+        a=$1
+        shift
+        n=$((n - 1))
+        case "$a" in
+        *.c) src=${a##*/} ;;
+        esac
+        case "$a" in
+        -c | -MD | -MMD | -MP) continue ;;
+        -o) out=$1; shift; n=$((n - 1)); continue ;;
+        -MT | -MF) shift; n=$((n - 1)); continue ;;
+        esac
+        set -- "$@" "$a"
+    done
+    out=${out:-${src%.c}.o}
+    "$REF/$p" -quiet -march=rv32imac "$@" -o "$out.s" && "$NAS" -o "$out" "$out.s"
+}
+gcc() { one cc1 -nostdinc -isystem "$CINC" "$@"; }
+g++() { one cc1plus -D_GNU_SOURCE -nostdinc -nostdinc++ -isystem "$CXXINC" -isystem "$CINC" "$@"; }
+set -e
+END
+        sed 's/^libtool: compile:  //' "$1" | grep '^\(source=.* libtool=no .*\)\{0,1\}g\(cc\|++\) .* -c '
+    } > "$4/replay.sh"
+    (cd "$4/b" && REF="$ref/obj/gcc" NAS="$h/nas2" CINC="$libc" CXXINC="$cxx" bash "$4/replay.sh" > ../log 2>&1) \
+        || { tail -3 "$4/log"; echo "FAIL  命令を host で走らせられない ($4/log)"; return 1; }
+}
+
+# 部品 $1 (libcpp・libdecnumber・libbacktrace・zlib) を，stone の OS の上の configure と
+# make で組む。訳すのは据え付けた gcc である。できた .o を，make の出した命令を host の
+# cc1・cc1plus と nas2 で走らせたもの (replay) と比べる
+part_self() {
+    d="$work/parts/$1"
+    rm -rf "$d"
+    mkdir -p "$d"
+    cp -r "$work/parts/base/root" "$d/root"
+    mkdir -p "$d/root/w/b" "$d/root/w/s"
+    cp -r "$src/include" "$src/$1" "$d/root/w/s/"
+    find "$src" -maxdepth 1 -type f ! -name 'ChangeLog*' ! -name 'configure*' ! -name 'Makefile*' \
+        ! -name '*.tar*' -size -400k -exec cp '{}' "$d/root/w/s/" ';'
+    rm -rf "$d/root/w/s/$1"/po "$d/root/w/s/$1"/ChangeLog* "$d/root/w/s/$1"/testsuite \
+        "$d/root/w/s/$1"/contrib "$d/root/w/s/$1"/examples
+    x=
+    [ "$1" != libcpp ] || x=--disable-nls
+    cat > "$d/root/all.sh" <<END
+PATH=/usr/local/bin:/bin CONFIG_SHELL=/bin/sh
+libbacktrace_cv_sys_sync=no libbacktrace_cv_sys_atomic=no
+export PATH CONFIG_SHELL libbacktrace_cv_sys_sync libbacktrace_cv_sys_atomic
+cd /w/b
+t=riscv32-unknown-elf
+/bin/sh ../s/$1/configure --srcdir=../s/$1 --build=\$t --host=\$t --target=\$t --disable-shared $x \\
+    CFLAGS='-O2 -w -fno-common -std=gnu99 -fgnu89-inline' \\
+    CXXFLAGS='-O2 -w -fno-common -std=gnu++98 -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fpermissive' \\
+    > conf.log 2>&1
+echo "configure \$?"
+make > make.log 2>&1
+echo "make \$?"
+END
+    echo '/bin/sh /all.sh' > "$d/root/boot"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 OS18_MAXENT=4096 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    b="$d/out/w/b"
+    if [ "$(tr '\n' ' ' < "$d/out.console")" != 'configure 0 make 0 ' ]; then
+        head -5 "$d/out.console"
+        tail -5 "$b/conf.log" "$b/make.log" 2> /dev/null
+        echo "FAIL  $1"
+        return 1
+    fi
+    replay "$b/make.log" "$d/root/w/s" "$b" "$d/ref" || return 1
+    n=0 bad=0
+    for f in "$b"/*.o; do
+        n=$((n + 1))
+        cmp -s "$f" "$d/ref/b/${f##*/}" || { echo "FAIL  $1/${f##*/}"; bad=1; }
+    done
+    [ "$bad" = 0 ] && [ "$n" -gt 0 ] || return 1
+    echo "ok    $1: configure の検査 $(grep -c '^checking' "$b/conf.log") 項目と make が通り，.o $n 個が一致する"
+}
+
+# 部品を並べて組む。土台 (据え付けた GCC と stone のシェル・道具) は 1 度だけ作る
+parts_self() {
+    [ -s "$work/gccobj/cc1lib.a" ] || die "boot の .o が無い (gen20.sh boot)"
+    rm -rf "$work/parts/base"
+    mkdir -p "$work/parts/base/root"
+    sysroot "$work/parts/base/root"
+    stone_tools "$work/parts/base"
+    printf '%s\n' "$@" | xargs -P "$jobs" -n 1 sh "$0" part-self
 }
 
 # 単位の表 $1 (cc1・cc1c) を，前処理した大きさの合計が self_max を超えないように
@@ -1324,6 +1431,8 @@ libgcc-self) libgcc_self ;;
 installed) installed ;;
 autoconf) autoconf ;;
 gcc-conf) gcc_conf ;;
+part-self) part_self "$1" ;;
+parts-self) parts_self "$@" ;;
 self) self ;;
 self-batch) self_batch "$1" ;;
 self-link) self_link ;;
