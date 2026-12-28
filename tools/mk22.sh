@@ -119,7 +119,7 @@ END
     OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$r" "$1/out"
     # stone の mk22 は cat などの道具を sh7 の組込みで走らせる
     sed 's/^make -f/MAKE -f/' "$1/out.console" | sorted_rm > "$1/suffix.out"
-    cmp "$t/suffix.expect" "$1/suffix.out"
+    cmp "$t/suffix.expect" "$1/suffix.out" || { diff "$t/suffix.expect" "$1/suffix.out" | head -20; return 1; }
 }
 
 # 部品 $2 (設定だけ済んだ階層) を -n で読ませる

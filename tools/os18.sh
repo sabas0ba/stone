@@ -53,6 +53,11 @@ run() {
     dd if=/dev/null of="$w/run.ram" bs=1 seek="$run_ram" 2> /dev/null
     dd if="$w/run.img" of="$w/run.ram" bs=64K oflag=seek_bytes \
         seek="$run_win" conv=notrunc 2> /dev/null
+    # QEMU の goldfish RTC は，起動した時刻の秒未満を切り捨てた時刻から始まる。すぐに
+    # 起動すると，OS の上で作ったファイルが，詰めた入力より古くなることがある (make が
+    # 作り直す)。次の秒を待ってから起動する
+    sec=$(date +%s)
+    while [ "$(date +%s)" = "$sec" ]; do sleep 0.05; done
     # RAM ファイルはリポジトリからの相対で渡す (コンテナの中の QEMU は
     # ホストの絶対経路を見られない)
     case "$w" in
