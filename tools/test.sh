@@ -87,11 +87,12 @@ export STONE_PREBUILT=1
 # ---- テストのスタンプ ----
 #
 # ビルドと同じ考え方をテストにも入れる。**入力が前回と一致し，前回
-# 通っている Stage は省略する。** 入力は「その Stage の検査一式
-# (tests/<stage>/**)」「共通の tests/lib.sh」「ビルドチェーンの全ソース (stage*/**)」
-# 「生成物のスタンプ (tmp/build/*.stamp)」である。生成物のスタンプには
-# すべての成果物の SHA-256 が入っているので，成果物が 1 バイトでも
-# 変わればキーが変わる。
+# 通っている Stage は省略する。** 入力は，どれも**その Stage 以下の番号のもの**に
+# 絞った「検査一式 (tests/<stage>/**)」「ビルドチェーンのソース (stage*/**)」
+# 「生成物のスタンプ (tmp/build/stage*.stamp)」と，「共通の tests/lib.sh」「環境
+# (env/**)」「その Stage が使う道具 (stage_tools)」である。生成物のスタンプには
+# その段の成果物の SHA-256 が入っているので，成果物が 1 バイトでも変われば
+# キーが変わる。
 #
 # 健全性の根拠はビルドの決定性と同じである (docs/dev-notes.md 1.3)。
 #
@@ -104,40 +105,14 @@ export STONE_PREBUILT=1
 #
 # 前の Stage のソースを外さないのは，検査がソースを直接読む場合がある
 # ため (例: stage015 の検査は stage015/libc/*.c をその場で翻訳する)。
-# 成果物の側は tmp/build/*.stamp が全世代ぶんの SHA-256 を持っているので，
-# 1 バイトでも変われば全 Stage のキーが変わる。
+# 検査がほかの Stage の tests/ を読むこともあるので，tests/ も同じ範囲を入れる。
+#
+# 道具と生成物のスタンプも，当初は全部入れていた。それだと後ろの Stage だけが使う
+# 道具を 1 行変えただけで，全 Stage の検査がやり直しになる。
 #
 # STONE_FORCE_TEST=1 で無視して全部走らせる。CI の週次はこれを設定する。
 mkdir -p tmp/test
-teststamp_key() {
-    # "stage016" -> 16。この番号以下の stage ディレクトリだけを見る。
-    # 10# を付けるのは 008 / 009 を 8 進数と読ませないためである
-    _num=$((10#${1#stage}))
-    _dirs=()
-    for _d in stage[0-9]*; do
-        [ -d "$_d" ] || continue
-        [ "$((10#${_d#stage}))" -le "$_num" ] && _dirs+=("$_d")
-    done
-    { find "tests/$1" -type f 2> /dev/null | LC_ALL=C sort | tr '\n' '\0' \
-        | xargs -0 sha256sum 2> /dev/null
-      sha256sum tests/lib.sh 2> /dev/null
-      # **検査を走らせる仕組みそのものもキーに入れる。**
-      #
-      # 入れていなかったせいで，tools/run-qemu.sh に上限を足した回の CI が
-      # 全 Stage を「cached」で省略し，1 秒で result: all passed と出した。
-      # 走らせ方を変えたのに，実行されずに成功になる。仕組みが壊れていても
-      # 同じことが起きるので，これはエラーなしに通る形である
-      find tools -type f 2> /dev/null | LC_ALL=C sort | tr '\n' '\0' \
-          | xargs -0 sha256sum 2> /dev/null
-      # 空のときに find を呼ぶと引数なし = カレントディレクトリ全体に
-      # なってしまう (stage000 には対応するソースの階層が無い)
-      if [ "${#_dirs[@]}" -gt 0 ]; then
-          find "${_dirs[@]}" -type f 2> /dev/null | LC_ALL=C sort | tr '\n' '\0' \
-              | xargs -0 sha256sum 2> /dev/null
-      fi
-      cat tmp/build/*.stamp 2> /dev/null
-    } | sha256sum | cut -d' ' -f1
-}
+. tools/test-keys.sh
 
 # 走らせる Stage を並べる
 run_list=()
