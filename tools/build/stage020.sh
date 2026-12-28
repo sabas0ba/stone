@@ -5,6 +5,8 @@
 #   ncc2s     ncc2 の種。cc15at で組んだもの
 #   ncc2      ncc1 (stage018) を引き継いだ C / C++ コンパイラ
 #   nas2      nas1 に，節の COMDAT group の出力を足したアセンブラ
+#   sh7       sh6 に，autoconf の configure が使う形を足したシェルと道具
+#   sed5      sed4 に，同じく t・h・G などの命令を足した sed
 #   kernel33  kernel32 に，fd の複製 (dup・dup3) を足したカーネル
 #   nld2      nld1 に，同じ名前の group を 1 つだけ残す処理を足したリンカ
 #
@@ -39,12 +41,12 @@ self20_run() {
     cp tmp/build/ncc2s "$d/root/ncc2"
     cp -r stage020/libc30/include stage020/libc30/src stage020/libc30/posix "$d/root/s/libc30/"
     cp stage020/cxxrt1/rt.c "$d/root/s/cxxrt1/"
-    cp stage020/*.c stage020/*.h stage020/app30.lds "$d/root/s/"
+    cp stage020/*.c stage020/*.h stage020/app30.lds stage017/re2.c stage017/re2.h "$d/root/s/"
     find "$d/root/s" -name '*.license' -exec rm -f {} +
     objs=
     {
         for f in $(cd "$d/root" && ls s/libsf1.c s/cxxrt1/rt.c s/libc30/src/*.c \
-            s/libc30/posix/*.c s/libc30/src/*.s s/libc30/posix/*.s s/ncc2.c | grep -v src/morecore); do
+            s/libc30/posix/*.c s/libc30/src/*.s s/libc30/posix/*.s s/ncc2.c s/sh7.c s/sed5.c s/re2.c | grep -v src/morecore); do
             o=o/$(echo "${f#s/}" | tr / _)
             case $f in
             *.s) o=${o%.s}_s.o
@@ -55,12 +57,19 @@ self20_run() {
                  echo "nas2 -o $o ${o%.o}.s" ;;
             esac
             echo "echo \"rc $o \$?\""
-            [ "$f" = s/ncc2.c ] || objs="$objs $o"
+            case $f in
+            s/ncc2.c | s/sh7.c | s/sed5.c | s/re2.c) ;;
+            *) objs="$objs $o" ;;
+            esac
         done
         echo "nar1 rcs o/libc30.a$objs"
         echo 'echo "rc o/libc30.a $?"'
         echo 'nld2 -T s/app30.lds -o o/ncc2 o/libc30_posix_crt0_s.o o/ncc2.o o/libc30.a'
         echo 'echo "rc o/ncc2 $?"'
+        for p in sh7 sed5; do
+            echo "nld2 -T s/app30.lds -o o/$p o/libc30_posix_crt0_s.o o/$p.o o/re2.o o/libc30.a"
+            echo "echo \"rc o/$p \$?\""
+        done
     } > "$d/root/go.sh"
     OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$d/root" "$d/out" || return 1
     if ! grep -q '^rc o/ncc2 0$' "$d/out.console" || grep '^rc ' "$d/out.console" | grep -qv ' 0$'; then
@@ -68,7 +77,7 @@ self20_run() {
         head -20 "$d/out.console" >&2
         return 1
     fi
-    cp "$d/out/o/ncc2" "$d/out/o/ncc2.i" "$d/out/o/ncc2.s" tmp/build/
+    cp "$d/out/o/ncc2" "$d/out/o/ncc2.i" "$d/out/o/ncc2.s" "$d/out/o/sh7" "$d/out/o/sed5" tmp/build/
 }
 
 build_stage020() {
@@ -88,8 +97,8 @@ build_stage020() {
                tools/ld18.sh \
             -- prog20_run $p $p || return 1
     done
-    step ncc2 ncc2 ncc2.i ncc2.s \
-        -- stage020/*.c stage020/*.h stage020/app30.lds stage020/cxxrt1/rt.c \
+    step ncc2 ncc2 ncc2.i ncc2.s sh7 sed5 \
+        -- stage017/re2.c stage017/re2.h stage020/*.c stage020/*.h stage020/app30.lds stage020/cxxrt1/rt.c \
            stage020/libc30/include/*.h stage020/libc30/include/sys/*.h \
            stage020/libc30/src/*.[cs] stage020/libc30/posix/*.[cs] \
            tmp/build/ncc2s tmp/build/npp1 tmp/build/nas2 tmp/build/nld2 tmp/build/nar1 \
@@ -102,7 +111,7 @@ build_stage020() {
 
 do_stage020() {
     # shellcheck disable=SC2046
-    run_stage stage020 ncc2s nas2 nld2 ncc2 kernel33.bin \
+    run_stage stage020 ncc2s nas2 nld2 ncc2 sh7 sed5 kernel33.bin \
         -- $(find stage020 -type f ! -name '*.license' | LC_ALL=C sort) \
            tmp/build/stage019.stamp tools/build/stage020.sh tools/bundle.sh \
            tools/ld18.sh

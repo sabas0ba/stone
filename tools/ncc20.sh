@@ -130,7 +130,7 @@ cc1() {
     esac
     # shellcheck disable=SC2086
     "$HOSTCC" -E $lang -undef -nostdinc -include stage020/predef-ncc2.h \
-        -Istage020 -Istage020/libc30/include -o "${2%.o}.i" "$1" \
+        -Istage020 -Istage017 -Istage020/libc30/include -o "${2%.o}.i" "$1" \
         && "$h/ncc2" $flag -o "${2%.o}.s" "${2%.o}.i" && "$h/nas2" -o "$2" "${2%.o}.s"
 }
 
