@@ -684,7 +684,7 @@ gcc_conf() {
         -o -name '*.awk' -o -name '*.md' -o -name 't-*' -o -name '*.sh' -o -name configure \
         -o -name 'config.*' -o -name '*.pd' -o -name '*.l' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
         ! -path '*/testsuite/*' ! -path '*/po/*' \
-        \( ! -path '*/ada/*' -o -path '*/ada/gcc-interface/*' \) \
+        \( ! -path '*/ada/*' -o -path '*/ada/gcc-interface/*' -o -path '*/ada/config-lang.in' \) \
         \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
     while read -r f; do
         mkdir -p "$d/root/w/s/$(dirname "$f")"
@@ -700,7 +700,7 @@ gcc_cv_func_mmap_file=no gcc_cv_func_mmap_anon=no gcc_cv_func_mmap_dev_zero=no
 export PATH CONFIG_SHELL GMPINC gcc_cv_func_mmap_file gcc_cv_func_mmap_anon gcc_cv_func_mmap_dev_zero
 cd /w/b
 t=riscv32-unknown-elf
-/bin/sh ../s/gcc/configure --srcdir=../s/gcc --build=$t --host=$t --target=$t --enable-languages=c,c++ \
+/bin/sh ../s/gcc/configure --srcdir=../s/gcc --build=$t --host=$t --target=$t --enable-languages=c,c++,lto \
     --disable-plugin --disable-nls --disable-shared CFLAGS='-O0 -w' \
     CXXFLAGS='-O0 -w -fpermissive -fno-exceptions -fno-rtti' > conf.log 2>&1
 echo "configure $?"
