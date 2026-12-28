@@ -684,7 +684,7 @@ gcc_conf() {
         -o -name '*.awk' -o -name '*.md' -o -name 't-*' -o -name '*.sh' -o -name configure \
         -o -name 'config.*' -o -name '*.pd' -o -name '*.l' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
         ! -path '*/testsuite/*' ! -path '*/po/*' \
-        \( ! -path '*/ada/*' -o -path '*/ada/gcc-interface/*' -o -path '*/ada/config-lang.in' \) \
+        \( ! -path '*/ada/*' -o -path '*/ada/gcc-interface/*' -o -path '*/ada/*.in' \) \
         \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
     while read -r f; do
         mkdir -p "$d/root/w/s/$(dirname "$f")"
