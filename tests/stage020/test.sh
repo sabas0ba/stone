@@ -401,7 +401,7 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         report $r "driver: xgcc と xg++ が stone の OS の上で，ソースから動く実行形式を作る"
         sh tools/gen20.sh libgcc > "$out/libgcc.log" 2>&1
         report $? "$(tail -1 "$out/libgcc.log")"
-        for k in installed libgcc-self autoconf; do
+        for k in installed libgcc-self autoconf gcc-conf; do
             sh tools/gen20.sh $k > "$out/$k.log" 2>&1
             r=$?
             grep '^FAIL' "$out/$k.log" | head -10
