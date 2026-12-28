@@ -814,7 +814,7 @@ part_check() {
     b="$1/out/w/b"
     if [ "$(tr '\n' ' ' < "$1/out.console")" != 'configure 0 make 0 ' ]; then
         head -5 "$1/out.console"
-        tail -5 "$b/conf.log" "$b/make.log" 2> /dev/null
+        tail -5 "$b/conf.log" "$b/make.log" 2> /dev/null || true
         echo "FAIL  $2"
         return 1
     fi
