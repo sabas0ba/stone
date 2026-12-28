@@ -65,6 +65,9 @@ jobs=${STONE_GEN20_JOBS:-$(nproc)}
 
 self_max=${STONE_GEN20_SELF_MAX:-8000000}   # self の 1 束の，前処理した大きさの合計
 stage3_max=${STONE_GEN20_STAGE3_MAX:-4000000}   # 同じく stage3 の 1 束
+# gimple-match は，stone の上の cc1plus -O2 で 850 秒ほどかかる。QEMU の既定の打切り
+# (900 秒) では並べて走らせた時に足りない
+export STONE_QEMU_TIMEOUT="${STONE_QEMU_TIMEOUT:-3600}"
 run_jobs=${STONE_GEN20_RUN_JOBS:-2}     # 同時に動かす QEMU の数
 all_gens='gengenrtl genchecksum genhooks gengtype gencheck genmodes genconstants
     genenums genmddeps gencfn-macros genmatch genattr genattr-common gencodes
@@ -636,8 +639,8 @@ EOF
     "$HOSTCC" -w -DHAVE_CONFIG_H -I"$hb" -I"$src/include" -funsigned-char -o "$d/host" \
         tests/stage020/gcc/iberty.c "$hb/libiberty.a" || die "ホストで組めない: iberty.c"
     "$d/host" > "$d/want"
-    STONE_QEMU_TIMEOUT=${STONE_QEMU_TIMEOUT:-3600} OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} \
-        OS18_IMGSIZE=268435456 OS18_MAXENT=4096 sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 OS18_MAXENT=4096 \
+        sh tools/os18.sh run "$d/root" "$d/out"
     if [ "$(tr '\n' ' ' < "$d/out.console")" = 'configure 0 make 0 link 0 run 0 ' ] \
         && cmp -s "$d/want" "$d/out/w/b/t.out"; then
         echo "autoconf: configure の検査 $(grep -c '^checking' "$d/out/w/b/conf.log") 項目と make が通り，libiberty.a が host と同じ結果を出す"
