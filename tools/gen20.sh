@@ -604,7 +604,7 @@ stone_tools() {
     sh tools/ncc20.sh app "$work/lib" "$d/sh" stage020/sh7.c stage017/re2.c
     sh tools/ncc20.sh app "$work/lib" "$x/sed" stage020/sed5.c stage017/re2.c
     sh tools/ncc20.sh app "$work/lib" "$x/awk" stage020/awk2.c stage017/re2.c stage017/awkfmt1.c
-    sh tools/ncc20.sh app "$work/lib" "$x/make" stage019/mk21.c
+    sh tools/ncc20.sh app "$work/lib" "$x/make" stage020/mk22.c
     rm -f "$x"/*.[iso]
     # configure が実行ファイルとして探すものと，install-sh が経路で呼ぶもの
     for t in sh grep egrep fgrep ls cat rm cp mv mkdir expr true false; do cp "$d/sh" "$x/$t"; done

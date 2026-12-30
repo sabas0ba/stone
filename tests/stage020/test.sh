@@ -317,6 +317,34 @@ else
     echo "skip ホストの cc か dash が無い。**この節は検査していない**"
 fi
 
+section "mk22: GCC の Makefile を読む make"
+
+if [ -n "$hostcc" ]; then
+    sh tools/mk22.sh check-host "$out/mk22" > "$out/mk22h.log" 2>&1
+    report $? "host: mk22 が C89 で警告なしに組め，mk21 の試験と，接尾辞規則・vpath・中間のファイルの試験が GNU make と同じ出力を出す"
+    sh tools/mk22.sh stone "$out/mk22s" tmp/build/mk22 tmp/build/sh7 > "$out/mk22s.log" 2>&1
+    report $? "stone: stone で組んだ mk22 と sh7 が stone の OS の上で同じ出力を出す"
+    if [ -f "$out/sh7/conf/mpc/dash/Makefile" ]; then
+        sh tools/mk22.sh parts "$out/sh7/conf" > "$out/mk22p.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/mk22p.log"
+        report $r "parts: GCC の部品と GMP・MPFR・MPC の Makefile を -n で読み，GNU make と同じ命令を出す"
+    else
+        echo "skip 設定した部品が無い (上の configure の節)。**部品の Makefile は検査していない**"
+    fi
+    if [ -f tmp/g7/obj/gcc/Makefile ]; then
+        rm -rf "$out/mk22g"
+        sh tools/mk22.sh gcc "$out/mk22g" > "$out/mk22g.log" 2>&1
+        r=$?
+        report $r "$(tail -1 "$out/mk22g.log")"
+        rm -rf "$out/mk22g"
+    else
+        echo "skip GCC 7.5.0 の基準が無い (sh tools/gcc7.sh build)。**gcc/ の Makefile は検査していない**"
+    fi
+else
+    echo "skip ホストの cc が無い。**この節は検査していない**"
+fi
+
 section "GCC 7.5.0 の libiberty と生成器 (docs/stage020-cxx.md 6 章)"
 
 if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then

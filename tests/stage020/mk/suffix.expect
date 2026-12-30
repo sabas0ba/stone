@@ -1,0 +1,78 @@
+== 
+suffix s1.q s1.t s1
+suffix-x s2.x s2.t s2
+pattern a.q o.a.t a
+pattern b.q o.b.t b
+pattern p.q o.p.t p
+w n.q o.n.w
+z o.n.w o.n.z
+vpath d1/v1.x o.v1.t 1
+vpath d2/v2.x o.v2.t 2
+explicit hand.t [hand]
+mk[1]: Nothing to be done for 'none'.
+sub sub
+mk[1]: 'sub.t' is up to date.
+all: s1.t s2.t o.a.t o.b.t o.p.t o.n.z o.v1.t o.v2.t hand.t child
+[a   b  c] [c d] []
+ar cc as rm -f cc -E default 
+o.n.w rm 
+== 
+mk[1]: Nothing to be done for 'none'.
+mk[1]: 'sub.t' is up to date.
+mk[1]: 'sub.t' is up to date.
+all: s1.t s2.t o.a.t o.b.t o.p.t o.n.z o.v1.t o.v2.t hand.t child
+[a   b  c] [c d] []
+ar cc as rm -f cc -E default 
+== -n -B
+echo "suffix s1.q s1.t s1"
+cat s1.q > s1.t
+echo "suffix-x s2.x s2.t s2"
+cat s2.x > s2.t
+echo "pattern a.q o.a.t a"
+cat a.q > o.a.t
+echo "pattern b.q o.b.t b"
+cat b.q > o.b.t
+echo "pattern p.q o.p.t p"
+cat p.q > o.p.t
+echo "w n.q o.n.w"
+cat n.q > o.n.w
+echo "z o.n.w o.n.z"
+cat o.n.w > o.n.z
+echo "vpath d1/v1.x o.v1.t 1"
+cat d1/v1.x > o.v1.t
+echo "vpath d2/v2.x o.v2.t 2"
+cat d2/v2.x > o.v2.t
+echo "explicit hand.t [hand]"
+cat a.q > hand.t
+MAKE -f suffix.mk none sub.t
+mk[1]: Nothing to be done for 'none'.
+echo "sub sub"
+cat b.q > sub.t
+MAKE -f suffix.mk sub.t
+echo "sub sub"
+cat b.q > sub.t
+echo "all: s1.t s2.t o.a.t o.b.t o.p.t o.n.z o.v1.t o.v2.t hand.t child"
+echo "[a   b  c] [c d] []"
+echo "ar cc as rm -f cc -E default "
+o.n.w rm 
+a.q
+b.q
+d1
+d2
+hand.t
+n.q
+o.a.t
+o.b.t
+o.n.z
+o.p.t
+o.v1.t
+o.v2.t
+p.q
+p.x
+s1.q
+s1.t
+s1.x
+s2.t
+s2.x
+sub.t
+suffix.mk
