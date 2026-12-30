@@ -320,6 +320,17 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         [ -e "$out/cc1$o.ok" ]
         report $? "cc1: stone の OS で走らせた cc1 $o の出力が，ホストの g++ で組んだものと一致する"
     done
+    sh tools/gen20.sh objs cc1plus > "$out/objs-cc1plus.txt" 2>&1
+    report $? "objs: cc1plus だけが使う C++ の単位 $(grep -c . "$out/objs-cc1plus.txt") 個を ncc2 で訳す"
+    sh tools/gen20.sh link-cc1plus > "$out/cc1plus.log" 2>&1
+    report $? "link: $(tail -1 "$out/cc1plus.log")"
+    printf '%s\n' -O0 -O2 | xargs -P 2 -I '{}' sh -c \
+        'sh tools/gen20.sh cc1plus "$1" > "$2/cc1plus$1.log" 2>&1 && : > "$2/cc1plus$1.ok"' sh '{}' "$out"
+    for o in -O0 -O2; do
+        sed 's/^/   /' "$out/cc1plus$o.log"
+        [ -e "$out/cc1plus$o.ok" ]
+        report $? "cc1plus: stone の OS で走らせた cc1plus $o の出力が，ホストの g++ で組んだものと一致する"
+    done
     printf '%s\n' -O0 -O2 -O3 -Os | xargs -P 2 -I '{}' sh -c \
         'sh tools/gen20.sh gcc-run "$1" > "$2/run$1.log" 2>&1 && : > "$2/run$1.ok"' sh '{}' "$out"
     for o in -O0 -O2 -O3 -Os; do

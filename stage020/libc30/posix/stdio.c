@@ -388,7 +388,7 @@ static int pout(FILE *f, unsigned long long v, unsigned base, int up,
   zeros = 0;
   if (prec > n) zeros = prec - n;
   pfx = 0;
-  if (alt && base == 16 && n > 0) pfx = 2;     /* 0x / 0X。0 には付けない */
+  if (alt && base == 16 && n > 0 && b[n - 1] != '0') pfx = 2;  /* 0x / 0X。0 には付けない */
   if (alt && base == 8 && zeros == 0 && (n == 0 || b[n - 1] != '0'))
     zeros = 1;                                 /* 先頭を 0 にする */
 
@@ -803,6 +803,7 @@ static int vfpr(FILE *f, const char *fmt, va_list ap) {
   int plus;
   int space;
   int alt;
+  int nh;                       /* h の数 */
   int sgn;
   int v;
   char *s;
@@ -848,16 +849,22 @@ static int vfpr(FILE *f, const char *fmt, va_list ap) {
       if (prec < 0) prec = 0 - 1;   /* * が負なら「指定なし」と同じ */
     }
     /* l は 1 個なら int と同じ幅。2 個 (ll) は 64 bit (第 4 部)。
-     * h / hh は既定の格上げで int になって届くので読み捨てる */
+     * h / hh は既定の格上げで int になって届くので，元の幅に戻す。
+     * j は 64 bit，z と t は int と同じ幅 */
     nl = 0;
+    nh = 0;
     while (fmt[i] == 'l') { nl = nl + 1; i = i + 1; }
-    while (fmt[i] == 'h') i = i + 1;
+    while (fmt[i] == 'h') { nh = nh + 1; i = i + 1; }
+    if (fmt[i] == 'j') { nl = 2; i = i + 1; }
+    else if (fmt[i] == 'z' || fmt[i] == 't') i = i + 1;
     c = fmt[i];
 
     /* 符号つき整数 */
     if (c == 'd' || c == 'i') {
       if (nl >= 2) lv = va_arg(ap, long long);
       else lv = (long long)va_arg(ap, int);
+      if (nh == 1) lv = (short)lv;
+      else if (nh >= 2) lv = (signed char)lv;
       sgn = 0;
       if (lv < 0) sgn = '-';
       else if (plus) sgn = '+';
@@ -878,6 +885,8 @@ static int vfpr(FILE *f, const char *fmt, va_list ap) {
       if (c == 'X') up = 1;
       if (nl >= 2) uv = va_arg(ap, unsigned long long);
       else uv = (unsigned long long)va_arg(ap, unsigned);
+      if (nh == 1) uv = uv & 0xffffULL;
+      else if (nh >= 2) uv = uv & 0xffULL;
       cnt = cnt + pout(f, uv, (unsigned)k, up, 0, c == 'u' ? 0 : alt,
                        prec, w, pad0, left);
       i = i + 1;

@@ -3,18 +3,20 @@
 #
 #   gen20.sh config      GMP・libiberty・gcc/ を stone の libc (libc30) と C++ の
 #                        header (cxxrt1) で configure し，生成物を揃える
-#   gen20.sh units <c|cxx|cc1|cc1c>  単位の一覧 (「obj source」)。c と cxx は生成器に要るもの，
-#                        cc1 は cc1 の C++ の単位，cc1c は cc1 に結合する C の単位
-#   gen20.sh objs <c|cxx|cc1|cc1c>   その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
+#   gen20.sh units <c|cxx|cc1|cc1plus|cc1c>  単位の一覧 (「obj source」)。c と cxx は生成器に要るもの，
+#                        cc1 は cc1 の C++ の単位，cc1plus は cc1plus だけが使う
+#                        C++ の単位，cc1c は cc1 と cc1plus に結合する C の単位
+#   gen20.sh objs <c|cxx|cc1|cc1plus|cc1c>   その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
-#   gen20.sh link-cc1    cc1 を stone の OS の実行形式に組む (tmp/gen20/bin/cc1)
+#   gen20.sh link-cc1 | link-cc1plus
+#                        cc1 か cc1plus を stone の OS の実行形式に組む (tmp/gen20/bin/)
 #   gen20.sh self        cc1 の単位すべてを stone の OS の上の ncc2 と nas2 で訳し，
 #                        .o を host 版の道具のものと比べる。途中から続けられる
 #   gen20.sh self-link   cc1 を stone の OS の上の nar1 と nld2 で結合し，host 版の道具の
 #                        cc1 と比べる
-#   gen20.sh cc1 "<選択肢>" [<file.c>...]
-#                        cc1 を stone の OS で走らせ，.s と診断を host の cc1 と比べる
+#   gen20.sh cc1 | cc1plus "<選択肢>" [<file>...]
+#                        cc1 か cc1plus を stone の OS で走らせ，.s と診断を host の cc1 と比べる
 #   gen20.sh gcc-run "<選択肢>"
 #                        GCC の出力を nas2 と nld2 で組み，stone の OS で走らせる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
@@ -155,8 +157,10 @@ config() {
 # glibc から取っているので，libiberty のものを足す
 units() {
     case "$1" in c) k=cc ;; cxx) k=cxx ;; cc1) awk '$1 == "cc1" && $2 == "cxx" { print $3, $4 }' "$ref/units.txt" | sort -u; return ;;
+    cc1plus) awk '$2 != "cxx" { next } $1 == "cc1" { in_cc1[$3] = 1 } $1 == "cc1plus" { u[$3] = $4 }
+                  END { for (o in u) if (!(o in in_cc1)) print o, u[o] }' "$ref/units.txt" | sort; return ;;
     cc1c) cc1c_units; return ;;
-    *) die "units c|cxx|cc1|cc1c" ;; esac
+    *) die "units c|cxx|cc1|cc1plus|cc1c" ;; esac
     {
     awk -v k="$k" '$1 ~ /^build\// && $2 == k { print $3, $4 }' "$ref/units.txt"
     if [ "$k" = cc ]; then
@@ -224,7 +228,7 @@ obj1() {
     [ -f "$f" ] || f="$work/gcc/$s"     # 生成した単位
     b="$work/obj/$(echo "${o%.o}" | tr / _)"
     lang="-x c -std=gnu89"; flag=
-    case "$k" in cxx | cc1) lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++' ;; esac
+    case "$k" in cxx | cc1 | cc1plus) lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++' ;; esac
     # 単位ごとの -D は，host で組んだ時の命令行から取る
     nr=$(awk -v o="$o" '$2 == o { print $4; exit }' "$ref/compiles.txt")
     set --
@@ -284,14 +288,22 @@ objs() {
     ! awk -F'\t' '$2 != "ok" { bad = 1 } END { exit !bad }' "$work/objs-$1.txt"
 }
 
-# cc1 を結合する。先に objs cc1 と objs cc1c が要る
+# cc1 か cc1plus ($1) に結合する C++ の単位の .o
+prog_objs() {
+    cat "$work"/objs-cc1.txt "$work"/objs-cc1plus.txt 2> /dev/null > "$work/objs-all.txt" || true
+    awk -v p="$1" 'FNR == NR { if ($1 == p && $2 == "cxx") u[$3] = 1; next } $1 in u' \
+        "$ref/units.txt" "$work/objs-all.txt" > "$work/objs-of-$1.txt"
+    oklist "$work/objs-of-$1.txt"
+}
+
+# cc1 か cc1plus ($1) を結合する。先に objs cc1・cc1c (cc1plus なら cc1plus も) が要る
 link_cc1() {
     mkdir -p "$work/bin"
     # shellcheck disable=SC2046
-    "$h/nld2" -T stage020/app30.lds -o "$work/bin/cc1" "$work/lib/libc30_posix_crt0_s.o" \
-        $(oklist "$work/objs-cc1.txt") "$work/cc1lib.a" "$work/lib/libc30.a" \
-        || die "結合できない: cc1"
-    echo "cc1: $(wc -c < "$work/bin/cc1") バイト"
+    "$h/nld2" -T stage020/app30.lds -o "$work/bin/$1" "$work/lib/libc30_posix_crt0_s.o" \
+        $(prog_objs "$1") "$work/cc1lib.a" "$work/lib/libc30.a" \
+        || die "結合できない: $1"
+    echo "$1: $(wc -c < "$work/bin/$1") バイト"
 }
 
 # 単位の表 $1 (cc1・cc1c) を，前処理した大きさの合計が self_max を超えないように
@@ -404,35 +416,46 @@ norm_word() {
          { print }' "$1"
 }
 
-# cc1 を stone の OS で走らせ，出した .s を host の g++ で組んだ同じ cc1 のものと
-# 比べる。$1 は選択肢 (空白で区切る)，残りは C のソース (既定は C の試験すべて)。
-# 端末に出る診断も比べる
+# $1 (cc1 か cc1plus) を stone の OS で走らせ，出した .s を host の g++ で組んだ同じ
+# 版のものと比べる。$2 は選択肢 (空白で区切る)，残りはソース (既定は C か C++ の
+# 試験すべて)。端末に出る診断も比べる。C++ の入力は host の cpp で前処理しておく
 cc1_same() {
-    opt=$1
-    shift
-    [ $# -gt 0 ] || set -- tests/stage018/c/*.c tests/stage020/c/*.c
-    d="$work/cc1run/$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
+    p=$1 opt=$2
+    shift 2
+    if [ $# -eq 0 ]; then
+        case "$p" in
+        cc1) set -- tests/stage018/c/*.c tests/stage020/c/*.c ;;
+        *) set -- tests/stage020/cxx/*.cc tests/stage020/libc/*.cc ;;
+        esac
+    fi
+    d="$work/cc1run/$p$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
     rm -rf "$d"
     mkdir -p "$d/root" "$d/host"
-    cp "$work/bin/cc1" "$d/root/"
+    cp "$work/bin/$p" "$d/root/"
     for t in "$@"; do
-        n=$(basename "$t")
-        cp "$t" "$d/root/$n"
-        cp "$t" "$d/host/$n"
-        echo "cc1 -quiet $opt $n -o ${n%.*}.s"
+        n=$(basename "$t") f=
+        case "$n" in
+        *.cc)
+            n=${n%.cc}.ii f='-fpreprocessed -std=gnu++98 '
+            "$HOSTCC" -E -x c++ -std=gnu++98 -undef -nostdinc -include stage020/predef-ncc2.h \
+                -isystem "$cxx" -isystem "$libc" -o "$d/root/$n" "$t" || die "前処理できない: $t" ;;
+        *) cp "$t" "$d/root/$n" ;;
+        esac
+        cp "$d/root/$n" "$d/host/$n"
+        echo "$p -quiet $opt $f$n -o ${n%.*}.s"
         echo "echo \"rc $n \$?\""
     done > "$d/root/go.sh"
     (cd "$d/host" && PATH="$ref/obj/gcc:$PATH" sh ../root/go.sh > ../host.console 2>&1)
     OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0
-    cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  cc1 $opt: 終了コードか診断が違う"; rc=1; }
+    cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $p $opt: 終了コードか診断が違う"; rc=1; }
     n=0
     for f in "$d"/host/*.s; do
         norm_word "$d/out/${f##*/}" > "$d/norm.s" 2> /dev/null || true
-        if norm_word "$f" | cmp -s - "$d/norm.s"; then n=$((n + 1)); else echo "FAIL  cc1 $opt ${f##*/}"; rc=1; fi
+        if norm_word "$f" | cmp -s - "$d/norm.s"; then n=$((n + 1)); else echo "FAIL  $p $opt ${f##*/}"; rc=1; fi
     done
     [ "$n" -gt 0 ] || rc=1
-    echo "cc1 $opt: $n / $# 個の .s が一致"
+    echo "$p $opt: $n / $# 個の .s が一致"
     return $rc
 }
 
@@ -692,11 +715,12 @@ obj1) obj1 "$@" ;;
 objs) objs "$1" ;;
 iberty) iberty ;;
 link) link "$1" ;;
-link-cc1) link_cc1 ;;
+link-cc1) link_cc1 cc1 ;;
+link-cc1plus) link_cc1 cc1plus ;;
 self) self ;;
 self-batch) self_batch "$1" ;;
 self-link) self_link ;;
-cc1) cc1_same "$@" ;;
+cc1 | cc1plus) cc1_same "$cmd" "$@" ;;
 gcc-run) gcc_run "$1" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
@@ -717,5 +741,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1c> | objs <c|cxx|cc1|cc1c> | link <build/genX> | link-cc1 | self | self-link | cc1 <opt> [<file.c>...] | gcc-run <opt> | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac
