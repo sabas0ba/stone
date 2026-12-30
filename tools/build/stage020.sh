@@ -5,6 +5,7 @@
 #   ncc2s     ncc2 の種。cc15at で組んだもの
 #   ncc2      ncc1 (stage018) を引き継いだ C / C++ コンパイラ
 #   nas2      nas1 に，節の COMDAT group の出力を足したアセンブラ
+#   kernel33  kernel32 に，fd の複製 (dup・dup3) を足したカーネル
 #   nld2      nld1 に，同じ名前の group を 1 つだけ残す処理を足したリンカ
 #
 # 2 段で組む。まず libc29 (stage019) と最前線の cc15at (stage015) で種 (ncc2s)
@@ -94,11 +95,14 @@ build_stage020() {
            tmp/build/ncc2s tmp/build/npp1 tmp/build/nas2 tmp/build/nld2 tmp/build/nar1 \
            tmp/build/sh2.bin tmp/build/kernel32.bin tools/os18.sh tools/sfs4.sh \
         -- self20_run || return 1
+    step kernel33 kernel33.bin \
+        -- stage020/kernel33.c tmp/build/cc15p.bin tmp/build/pp16.bin tmp/build/ld16.bin \
+        -- kern19 kernel33 stage020/kernel33.c || return 1
 }
 
 do_stage020() {
     # shellcheck disable=SC2046
-    run_stage stage020 ncc2s nas2 nld2 ncc2 \
+    run_stage stage020 ncc2s nas2 nld2 ncc2 kernel33.bin \
         -- $(find stage020 -type f ! -name '*.license' | LC_ALL=C sort) \
            tmp/build/stage019.stamp tools/build/stage020.sh tools/bundle.sh \
            tools/ld18.sh
