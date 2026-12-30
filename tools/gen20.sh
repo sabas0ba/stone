@@ -32,6 +32,7 @@
 #   gen20.sh installed   GCC を /usr/local に据え付けた形の stone の OS で，gcc と g++ を走らせる
 #   gen20.sh libgcc-self 据え付けた gcc に，stone の OS の上で libgcc を作らせて比べる
 #   gen20.sh autoconf    据え付けた gcc と stone のシェルで，libiberty を configure と make で組む
+#   gen20.sh gcc-conf    gcc/ の configure を stone の OS の上で走らせ，auto-host.h を比べる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -595,6 +596,20 @@ libgcc_self() {
     return $rc
 }
 
+# $1/root/bin に，stone のシェルと道具を置く
+stone_tools() {
+    d=$1
+    mkdir -p "$d/root/bin"
+    x="$d/root/bin"
+    sh tools/ncc20.sh app "$work/lib" "$d/sh" stage020/sh7.c stage017/re2.c
+    sh tools/ncc20.sh app "$work/lib" "$x/sed" stage020/sed5.c stage017/re2.c
+    sh tools/ncc20.sh app "$work/lib" "$x/awk" stage020/awk2.c stage017/re2.c stage017/awkfmt1.c
+    sh tools/ncc20.sh app "$work/lib" "$x/make" stage019/mk21.c
+    rm -f "$x"/*.[iso]
+    # configure が実行ファイルとして探すものと，install-sh が経路で呼ぶもの
+    for t in sh grep egrep fgrep ls cat rm cp mv mkdir expr true false; do cp "$d/sh" "$x/$t"; done
+}
+
 # 据え付けた gcc と stone のシェル・道具で，libiberty を configure と make で組む。
 # configure は機種の名前だけで fork を使う pex-unix を選ぶので，その 1 行だけを
 # pex-djgpp に書き換える (link-driver と同じ理由)。できた書庫と結合した試験 (tests/stage020/gcc/iberty.c) の出力を host と比べる
@@ -603,14 +618,7 @@ autoconf() {
     rm -rf "$d"
     mkdir -p "$d/root/bin" "$d/root/w/b" "$d/root/w/s/config" "$d/root/w/s/libiberty/testsuite"
     sysroot "$d/root"
-    x="$d/root/bin"
-    sh tools/ncc20.sh app "$work/lib" "$d/sh" stage020/sh7.c stage017/re2.c
-    sh tools/ncc20.sh app "$work/lib" "$x/sed" stage020/sed5.c stage017/re2.c
-    sh tools/ncc20.sh app "$work/lib" "$x/awk" stage017/awk1.c stage017/re2.c stage017/awkfmt1.c
-    sh tools/ncc20.sh app "$work/lib" "$x/make" stage019/mk21.c
-    rm -f "$x"/*.[iso]
-    # configure が実行ファイルとして探すものと，install-sh が経路で呼ぶもの
-    for t in sh grep egrep fgrep ls cat rm cp mv mkdir expr; do cp "$d/sh" "$x/$t"; done
+    stone_tools "$d"
     cp -r "$src/include" "$d/root/w/s/"
     cp "$src/config.sub" "$src/config.guess" "$src/install-sh" "$src/missing" \
         "$src/mkinstalldirs" "$d/root/w/s/"
@@ -649,6 +657,55 @@ EOF
     head -20 "$d/out.console"
     tail -5 "$d/out/w/b/conf.log" "$d/out/w/b/make.log" 2> /dev/null
     echo "FAIL  autoconf"
+    return 1
+}
+
+# gcc/ の configure を stone の OS の上で走らせ，auto-host.h を，host で stone の libc に
+# 合わせて作ったもの (config) と比べる。GMPINC は最上位の Makefile が渡すもので，
+# 無いと system.h を読む検査がすべて「無い」になる
+gcc_conf() {
+    d="$work/gccconf"
+    rm -rf "$d"
+    mkdir -p "$d/root/w/b" "$d/root/w/s" "$d/root/g"
+    sysroot "$d/root"
+    stone_tools "$d"
+    # 訳すものではなく configure と config.status が読むものなので，ほかの機種は要らない
+    (cd "$src" && find gcc -type f \( -name '*.[ch]' -o -name '*.in' -o -name '*.opt' -o -name '*.def' \
+        -o -name '*.awk' -o -name '*.md' -o -name 't-*' -o -name '*.sh' -o -name configure \
+        -o -name 'config.*' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
+        ! -path '*/testsuite/*' ! -path '*/ada/*' ! -path '*/po/*' \
+        \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
+    while read -r f; do
+        mkdir -p "$d/root/w/s/$(dirname "$f")"
+        cp "$src/$f" "$d/root/w/s/$f"
+    done < "$d/files"
+    for f in config.sub config.guess depcomp install-sh missing mkinstalldirs move-if-change include; do
+        cp -r "$src/$f" "$d/root/w/s/"
+    done
+    cp "$work/gmp/gmp.h" "$ext/mpfr/src/mpfr.h" "$ext/mpc/src/mpc.h" "$d/root/g/"
+    cat > "$d/root/all.sh" <<'EOF'
+PATH=/usr/local/bin:/bin CONFIG_SHELL=/bin/sh GMPINC=-I/g
+gcc_cv_func_mmap_file=no gcc_cv_func_mmap_anon=no gcc_cv_func_mmap_dev_zero=no
+export PATH CONFIG_SHELL GMPINC gcc_cv_func_mmap_file gcc_cv_func_mmap_anon gcc_cv_func_mmap_dev_zero
+cd /w/b
+t=riscv32-unknown-elf
+/bin/sh ../s/gcc/configure --srcdir=../s/gcc --build=$t --host=$t --target=$t --enable-languages=c,c++ \
+    --disable-plugin --disable-nls --disable-shared CFLAGS='-O0 -w' \
+    CXXFLAGS='-O0 -w -fpermissive -fno-exceptions -fno-rtti' > conf.log 2>&1
+echo "configure $?"
+EOF
+    echo '/bin/sh /all.sh' > "$d/root/boot"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=8192 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    grep '^#define' "$work/gcc/auto-host.h" | LC_ALL=C sort > "$d/want"
+    grep '^#define' "$d/out/w/b/auto-host.h" 2> /dev/null | LC_ALL=C sort > "$d/got"
+    if [ "$(cat "$d/out.console")" = 'configure 0' ] && [ -s "$d/want" ] && cmp -s "$d/want" "$d/got"; then
+        echo "gcc-conf: 検査 $(grep -c '^checking' "$d/out/w/b/conf.log") 項目が通り，auto-host.h の定義 $(grep -c . "$d/got") 行が基準と一致する"
+        return 0
+    fi
+    diff "$d/want" "$d/got" | head -20
+    tail -3 "$d/out/w/b/conf.log"
+    echo "FAIL  gcc-conf"
     return 1
 }
 
@@ -1266,6 +1323,7 @@ libgcc) libgcc ;;
 libgcc-self) libgcc_self ;;
 installed) installed ;;
 autoconf) autoconf ;;
+gcc-conf) gcc_conf ;;
 self) self ;;
 self-batch) self_batch "$1" ;;
 self-link) self_link ;;
@@ -1296,5 +1354,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | link-driver | driver | libgcc | libgcc-self | installed | autoconf | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | link-driver | driver | libgcc | libgcc-self | installed | autoconf | gcc-conf | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac

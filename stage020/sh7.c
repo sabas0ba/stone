@@ -9,9 +9,12 @@
  *
  *   - 語の分割を IFS で行う。sh6 は空白・タブ・改行だけで切った。"$*" を 1 語にし，
  *     "$@" の空の引数を残す
+ *   - 算術展開 $(( ))
+ *   - case と ${V#...} ${V%...} のパターンを展開し，引用した字はそのものに合わせる
  *   - break と continue (段数つき)
  *   - here-doc の本文と ` ... ` の中の \ を POSIX のとおりに読む
- *   - 道具に ls を足し，grep の選択肢 (-c -l -i -n -F -e など) を読む。知らない
+ *   - 道具に ls・rmdir・sleep・uniq・od を足し，cp と mv がディレクトリ宛てと複数の元を
+ *     受ける。grep の選択肢 (-c -l -i -n -F -e など) を読む。知らない
  *     選択肢は誤りにする (sh6 は黙って捨てた)
  *   - 道具の名前で呼ばれたら，その道具として働く
  *   - test を式として読む (-a・-o・! と括弧)。種別は stat で見る。sh6 の -f は
@@ -124,6 +127,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/times.h>
 #include <unistd.h>
 
 /* 外部コマンドの名前を経路にする (12.8)。斜線を含む名前は実行できれば
@@ -1228,6 +1232,7 @@ static int runstr(char *s);
 static int patmatch(char *pat, char *s);
 static void expandfrag(char *w, int q0);
 static int tool(int ac, char **av, int *st);
+static int builtin(int ac, char **av, int *st);
 static int isknown(char *c);
 
 /* IFS の値。未設定なら空白・タブ・改行 */
@@ -1477,10 +1482,14 @@ static char *cmdsub(char *body) {
   int sl;
   int sac;
   int svnq;
+  int svwq;
+  int svat;
   int i;
 
   /* here-doc の本文の中の置換でも，命令の側は普通に引用を読む */
   svnq = noquote;
+  svwq = wquoted;
+  svat = sawat;
   noquote = 0;
   /* 展開の器を退避 */
   sl = elen;
@@ -1510,6 +1519,8 @@ static char *cmdsub(char *body) {
 
   /* 戻す */
   noquote = svnq;
+  wquoted = svwq;
+  sawat = svat;
   elen = 0;
   for (i = 0; i < sl; i = i + 1) eput((int)(unsigned char)sbuf[i], sqf[i]);
   argc_ = 0;
@@ -1518,6 +1529,40 @@ static char *cmdsub(char *body) {
   free(sqf);
   free(sav);
   return res;
+}
+
+/* w をパターンとして展開する (case と ${V#...} など)。引用した字と，引用の中の展開から
+ * 来た字は，そのものにだけ合うように \\ を前に置く。展開の器は呼ぶ前のまま残す */
+static char *expandpat(char *w) {
+  char *sb;
+  char *sq;
+  char *o;
+  int sl;
+  int i;
+  int n;
+  int swq;
+  int sat;
+  sl = elen;
+  sb = sdup(ebuf, sl);
+  sq = sdup(eqf, sl);
+  swq = wquoted;
+  sat = sawat;
+  elen = 0;
+  expandfrag(w, 2);
+  o = (char *)malloc((size_t)elen * 2 + 1);
+  if (o == 0) { fputs("sh7: out of memory\n", stderr); exit(2); }
+  n = 0;
+  for (i = 0; i < elen; i = i + 1) {
+    if (eqf[i] == Q_QUOTE && strchr("*?[]\\", ebuf[i]) != 0) { o[n] = '\\'; n = n + 1; }
+    o[n] = ebuf[i];
+    n = n + 1;
+  }
+  o[n] = 0;
+  elen = 0;
+  for (i = 0; i < sl; i = i + 1) eput((int)(unsigned char)sb[i], sq[i]);
+  wquoted = swq;
+  sawat = sat;
+  return o;
 }
 
 /* ${NAME} の中身を処理する。s は '{' の次から '}' の手前まで */
@@ -1663,13 +1708,8 @@ static void expandbrace(char *s, int n, int q) {
       val = vget(name);
     }
   } else if (op == 'h' || op == 'H') {          /* # / ## 前を落とす */
-    int al;
-    al = (int)strlen(arg);
-    /* パターンは * を含みうる。* を含まない単純な場合だけ字面で比べ，
-     * 含む場合は最短 (h) / 最長 (H) の一致を探す */
-    if (strchr(arg, '*') == 0) {
-      if (al > 0 && strncmp(val, arg, (size_t)al) == 0) val = val + al;
-    } else {
+    arg = expandpat(arg);
+    {
       int vl;
       int k;
       int st;
@@ -1690,6 +1730,7 @@ static void expandbrace(char *s, int n, int q) {
     int vl;
     int k;
     int cut;
+    arg = expandpat(arg);
     vl = (int)strlen(val);
     cut = -1;
     for (k = (op == 'p') ? vl : 0; (op == 'p') ? k >= 0 : k <= vl;
@@ -1742,6 +1783,182 @@ static char *bqunesc(char *st, int n, int dq) {
   return o;
 }
 
+/* $(( の中身 s の終わり (")) " の 1 つめの括弧) を返す。)) で終わらなければ 0 で，
+ * その時は $( ( ... ) ) の形のサブシェルである */
+static char *arithend(char *s) {
+  int d;
+  d = 0;
+  for (; *s; s = s + 1) {
+    if (*s == '(') d = d + 1;
+    if (*s == ')') {
+      if (d == 0) return s[1] == ')' ? s : 0;
+      d = d - 1;
+    }
+  }
+  return 0;
+}
+
+/* 算術展開 (sh7。POSIX 2.6.4)。中の $ と ` を展開してから，C と同じ優先順位の式として
+ * 読む。名前は変数で，未設定と空は 0。代入 (= += など) も受ける */
+static char *ap;
+static long aassign(void);
+
+static void askip(void) { while (isblank2(*ap) || *ap == '\n') ap = ap + 1; }
+
+static long avar(char *n) {
+  struct var *v;
+  char *e;
+  v = vfind(n);
+  if (v == 0 || v->val == 0 || v->val[0] == 0) return 0;
+  return strtol(v->val, &e, 0);
+}
+
+static void aerr(void) {
+  if (!exiting) { errs("sh7: arithmetic syntax error\n"); exiting = 1; exitst = 2; }
+  ap = "";
+}
+
+static long aprim(void) {
+  long v;
+  askip();
+  if (*ap == '(') {
+    ap = ap + 1;
+    v = aassign();
+    askip();
+    if (*ap == ')') ap = ap + 1;
+    else aerr();
+    return v;
+  }
+  if (*ap == '-') { ap = ap + 1; return -aprim(); }
+  if (*ap == '+') { ap = ap + 1; return aprim(); }
+  if (*ap == '!') { ap = ap + 1; return !aprim(); }
+  if (*ap == '~') { ap = ap + 1; return ~aprim(); }
+  if (*ap >= '0' && *ap <= '9') return strtol(ap, &ap, 0);
+  if (isname1((int)(unsigned char)*ap)) {
+    char *st;
+    st = ap;
+    while (isnamec((int)(unsigned char)*ap)) ap = ap + 1;
+    return avar(sdup(st, (int)(ap - st)));
+  }
+  aerr();
+  return 0;
+}
+
+/* 2 項の演算子。優先順位を返し，*op に番号，*len に長さを置く。無ければ 0 */
+static int abin(int *op, int *len) {
+  static struct { char *s; int pr; } t[] = {
+    { "||", 1 }, { "&&", 2 }, { "==", 6 }, { "!=", 6 }, { "<=", 7 }, { ">=", 7 },
+    { "<<", 8 }, { ">>", 8 }, { "|", 3 }, { "^", 4 }, { "&", 5 }, { "<", 7 }, { ">", 7 },
+    { "+", 9 }, { "-", 9 }, { "*", 10 }, { "/", 10 }, { "%", 10 }, { 0, 0 }
+  };
+  int k;
+  askip();
+  for (k = 0; t[k].s != 0; k = k + 1) {
+    int n;
+    n = (int)strlen(t[k].s);
+    if (strncmp(ap, t[k].s, (size_t)n) == 0) { *op = k; *len = n; return t[k].pr; }
+  }
+  return 0;
+}
+
+static long aexpr(int min) {
+  long a;
+  long b;
+  int op;
+  int n;
+  int pr;
+  a = aprim();
+  while ((pr = abin(&op, &n)) >= min && pr != 0) {
+    ap = ap + n;
+    b = aexpr(pr + 1);
+    if ((op == 16 || op == 17) && b == 0) { errs("sh7: division by zero\n"); aerr(); return 0; }
+    if (op == 0) a = a || b;
+    else if (op == 1) a = a && b;
+    else if (op == 2) a = a == b;
+    else if (op == 3) a = a != b;
+    else if (op == 4) a = a <= b;
+    else if (op == 5) a = a >= b;
+    else if (op == 6) a = (long)((unsigned long)a << b);
+    else if (op == 7) a = a >> b;
+    else if (op == 8) a = a | b;
+    else if (op == 9) a = a ^ b;
+    else if (op == 10) a = a & b;
+    else if (op == 11) a = a < b;
+    else if (op == 12) a = a > b;
+    else if (op == 13) a = a + b;
+    else if (op == 14) a = a - b;
+    else if (op == 15) a = a * b;
+    else if (op == 16) a = a / b;
+    else a = a % b;
+  }
+  return a;
+}
+
+static long aassign(void) {
+  long v;
+  char *st;
+  askip();
+  st = ap;
+  if (isname1((int)(unsigned char)*ap)) {
+    char *n;
+    char *q;
+    int c;
+    while (isnamec((int)(unsigned char)*ap)) ap = ap + 1;
+    n = sdup(st, (int)(ap - st));
+    askip();
+    c = *ap;
+    q = strchr("+-*/%", c) != 0 && c != 0 && ap[1] == '=' ? ap + 1 : ap;
+    if (*q == '=' && q[1] != '=') {
+      char b[32];
+      long old;
+      ap = q + 1;
+      v = aassign();
+      old = avar(n);
+      if (q > st && q[-1] == '+' && c == '+') v = old + v;
+      else if (c == '-') v = old - v;
+      else if (c == '*') v = old * v;
+      else if ((c == '/' || c == '%') && v == 0) { aerr(); return 0; }
+      else if (c == '/') v = old / v;
+      else if (c == '%') v = old % v;
+      sprintf(b, "%ld", v);
+      vset(n, sdup0(b));
+      return v;
+    }
+    ap = st;
+  }
+  v = aexpr(1);
+  askip();
+  if (*ap == '?') {
+    long a;
+    long b;
+    ap = ap + 1;
+    a = aassign();
+    askip();
+    if (*ap != ':') { aerr(); return 0; }
+    ap = ap + 1;
+    b = aassign();
+    return v ? a : b;
+  }
+  return v;
+}
+
+static long arith(char *s) {
+  char *b;
+  char *q;
+  int sl;
+  long v;
+  sl = elen;
+  expandfrag(s, 1);             /* 引用の中と同じに展開する */
+  b = sdup(ebuf + sl, elen - sl);
+  elen = sl;
+  for (q = b; *q; q = q + 1) if (*q == '"') *q = ' ';
+  ap = b;
+  v = aassign();
+  askip();
+  if (*ap) aerr();
+  return v;
+}
+
 /* 断片を展開して ebuf/eqf へ**足す** (器は初期化しない)。
  * ${V:-既定} の既定側がこれを使う —— 既定は名前ではなく語なので，
  * $(...) や ${...} が入れ子で現れうる */
@@ -1792,6 +2009,15 @@ static void expandfrag(char *w, int q0) {
       }
       eputs(cmdsub(bqunesc(st, (int)(p - st), q == '"')), q ? 1 : 0);
       if (*p) p = p + 1;
+      continue;
+    }
+    if (q != '\'' && c == '$' && p[1] == '(' && p[2] == '(' && arithend(p + 3) != 0) {
+      char *en;
+      char nb[32];
+      en = arithend(p + 3);
+      sprintf(nb, "%ld", arith(sdup(p + 3, (int)(en - p - 3))));
+      eputs(nb, q ? 1 : 0);
+      p = en + 2;
       continue;
     }
     if (q != '\'' && c == '$' && p[1] == '(') {
@@ -3800,7 +4026,7 @@ static int runtree(int n) {
       int i;
       for (i = 0; i < nd[it].wn; i = i + 1) {
         char *pat;
-        pat = expandone(wtab[nd[it].w0 + i]);
+        pat = expandpat(wtab[nd[it].w0 + i]);
         if (patmatch(pat, subj)) return runtree(nd[it].a);
       }
     }
@@ -3950,7 +4176,7 @@ int main(int argc, char **argv) {
     b = b != 0 ? b + 1 : argv[0];
     if (strcmp(b, "sh") != 0 && isknown(b)) {
       argv[0] = b;
-      if (tool(argc, argv, &st)) { fflush(stdout); return st; }
+      if (tool(argc, argv, &st) || builtin(argc, argv, &st)) { fflush(stdout); return st; }
     }
   }
 
@@ -4667,21 +4893,210 @@ static int realargs(int ac, char **av, char ***outp) {
   return n;
 }
 
-static int t_cp(int ac, char **av) {
-  char **a;
-  int n;
-  n = realargs(ac, av, &a);
-  if (n < 2) return 1;
-  return copyfile(a[0], a[1]) < 0 ? 1 : 0;
+/* 行き先が既にあるディレクトリなら，その中の同じ名前にする */
+static char *destin(char *from, char *to) {
+  struct stat x;
+  char *b;
+  char *p;
+  if (stat(to, &x) != 0 || !S_ISDIR(x.st_mode)) return to;
+  b = strrchr(from, '/');
+  b = b != 0 ? b + 1 : from;
+  p = (char *)malloc(strlen(to) + strlen(b) + 2);
+  if (p == 0) return to;
+  sprintf(p, "%s/%s", to, b);
+  return p;
 }
 
-static int t_mv(int ac, char **av) {
+/* ディレクトリも中身ごと写す */
+static int copytree(char *from, char *to) {
+  struct stat x;
+  DIR *d;
+  struct dirent *e;
+  int st;
+  if (stat(from, &x) != 0) return -1;
+  if (!S_ISDIR(x.st_mode)) return copyfile(from, to);
+  mkdir(to, 0777);
+  d = opendir(from);
+  if (d == 0) return -1;
+  st = 0;
+  while ((e = readdir(d)) != 0) {
+    char *a;
+    char *b;
+    if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+    a = (char *)malloc(strlen(from) + strlen(e->d_name) + 2);
+    b = (char *)malloc(strlen(to) + strlen(e->d_name) + 2);
+    if (a == 0 || b == 0) { st = -1; break; }
+    sprintf(a, "%s/%s", from, e->d_name);
+    sprintf(b, "%s/%s", to, e->d_name);
+    if (copytree(a, b) < 0) st = -1;
+    free(a);
+    free(b);
+  }
+  closedir(d);
+  return st;
+}
+
+/* cp [-rRpf] 元... 先，mv [-f] 元... 先。元が 2 つ以上なら先はディレクトリである */
+static int cpmv(int ac, char **av, int mv) {
   char **a;
   int n;
+  int i;
+  int rec;
+  int st;
+  struct stat x;
+  rec = mv;
+  for (i = 1; i < ac && av[i][0] == '-' && av[i][1] != 0; i = i + 1)
+    if (strchr(av[i], 'r') || strchr(av[i], 'R')) rec = 1;
   n = realargs(ac, av, &a);
-  if (n < 2) return 1;
-  if (copyfile(a[0], a[1]) < 0) return 1;
-  unlink(a[0]);
+  if (n < 2) { errs(av[0]); errs(": missing operand\n"); return 1; }
+  if (n > 2 && (stat(a[n - 1], &x) != 0 || !S_ISDIR(x.st_mode))) {
+    errs(av[0]); errs(": target is not a directory: "); errs(a[n - 1]); errs("\n");
+    return 1;
+  }
+  st = 0;
+  for (i = 0; i < n - 1; i = i + 1) {
+    char *to;
+    to = destin(a[i], a[n - 1]);
+    if (stat(a[i], &x) != 0) {
+      errs(av[0]); errs(": cannot stat '"); errs(a[i]); errs("'\n");
+      st = 1;
+      continue;
+    }
+    if (S_ISDIR(x.st_mode) && !rec) {
+      errs("cp: -r not specified; omitting directory '"); errs(a[i]); errs("'\n");
+      st = 1;
+      continue;
+    }
+    if (mv && rename(a[i], to) == 0) continue;
+    if (copytree(a[i], to) < 0) { st = 1; continue; }
+    if (mv && unlink(a[i]) < 0) st = 1;
+  }
+  return st;
+}
+
+static int t_cp(int ac, char **av) { return cpmv(ac, av, 0); }
+static int t_mv(int ac, char **av) { return cpmv(ac, av, 1); }
+
+static int t_rmdir(int ac, char **av) {
+  int i;
+  int st;
+  st = 0;
+  for (i = 1; i < ac; i = i + 1)
+    if (rmdir(av[i]) < 0) {
+      errs("rmdir: failed to remove '"); errs(av[i]); errs("'\n");
+      st = 1;
+    }
+  return st;
+}
+
+/* 起動からの経過時間を見て待つ (眠る入口がカーネルに無く，time は 0 を返す) */
+static int t_sleep(int ac, char **av) {
+#ifdef SH_HOST
+  return ac > 1 ? (int)sleep((unsigned)atoi(av[1])) : 1;
+#else
+  struct tms b;
+  long st;
+  if (ac < 2) return 1;
+  st = (long)times(&b);
+  while ((long)times(&b) - st < (long)atoi(av[1]) * sysconf(_SC_CLK_TCK)) ;
+  return 0;
+#endif
+}
+
+/* uniq [-c] [-d] [-u] [ファイル]。隣り合う同じ行をまとめる */
+static int t_uniq(int ac, char **av) {
+  char *b;
+  char *prev;
+  int n;
+  int i;
+  int ls;
+  int cnt;
+  int fc;
+  int fd;
+  int fu;
+  fc = fd = fu = 0;
+  for (i = 1; i < ac && av[i][0] == '-' && av[i][1] != 0; i = i + 1) {
+    if (strchr(av[i], 'c')) fc = 1;
+    if (strchr(av[i], 'd')) fd = 1;
+    if (strchr(av[i], 'u')) fu = 1;
+  }
+  b = i < ac ? readall(av[i], &n) : readin(&n);
+  if (b == 0) return i < ac ? 1 : 0;
+  prev = 0;
+  cnt = 0;
+  for (ls = 0; ls <= n; ) {
+    char *cur;
+    int e;
+    cur = 0;
+    e = ls;
+    if (ls < n) {
+      while (e < n && b[e] != '\n') e = e + 1;
+      b[e] = 0;
+      cur = b + ls;
+    }
+    if (prev != 0 && (cur == 0 || strcmp(prev, cur) != 0)) {
+      if ((!fd || cnt > 1) && (!fu || cnt == 1)) {
+        char nb[24];
+        if (fc) { sprintf(nb, "%7d ", cnt); outs(nb); }
+        outs(prev);
+        outs("\n");
+      }
+      cnt = 0;
+    }
+    if (cur == 0) break;
+    prev = cur;
+    cnt = cnt + 1;
+    ls = e + 1;
+  }
+  return 0;
+}
+
+/* od [-b] [-v] [-A n|o] [-t o1|x1] [ファイル]。1 バイトずつの形だけを持つ */
+static int t_od(int ac, char **av) {
+  char *b;
+  char nb[24];
+  int n;
+  int i;
+  int k;
+  int all;
+  int noaddr;
+  int hex;
+  int bytes;
+  int star;
+  all = noaddr = hex = bytes = star = 0;
+  for (i = 1; i < ac && av[i][0] == '-' && av[i][1] != 0; i = i + 1) {
+    char *q;
+    for (q = av[i] + 1; *q; q = q + 1) {
+      char *v;
+      if (*q == 'b') { bytes = 1; continue; }
+      if (*q == 'v') { all = 1; continue; }
+      if (*q != 'A' && *q != 't') { bytes = 0; i = ac; break; }
+      v = q[1] ? q + 1 : (i + 1 < ac ? av[++i] : "");
+      if (*q == 'A') noaddr = v[0] == 'n';
+      else if (strcmp(v, "x1") == 0) { hex = 1; bytes = 1; }
+      else if (strcmp(v, "o1") == 0) bytes = 1;
+      break;
+    }
+  }
+  if (!bytes) { errs("od: only byte formats (-b, -t o1, -t x1) are supported\n"); return 2; }
+  b = i < ac ? readall(av[i], &n) : readin(&n);
+  if (b == 0) return i < ac ? 1 : 0;
+  for (k = 0; k < n; k = k + 16) {
+    int j;
+    if (!all && k >= 16 && k + 16 <= n && memcmp(b + k, b + k - 16, 16) == 0) {
+      if (!star) outs("*\n");
+      star = 1;
+      continue;
+    }
+    star = 0;
+    if (!noaddr) { sprintf(nb, "%07o", (unsigned)k); outs(nb); }
+    for (j = k; j < k + 16 && j < n; j = j + 1) {
+      sprintf(nb, hex ? " %02x" : " %03o", (unsigned)(unsigned char)b[j]);
+      outs(nb);
+    }
+    outs("\n");
+  }
+  if (!noaddr) { sprintf(nb, "%07o\n", (unsigned)n); outs(nb); }
   return 0;
 }
 
@@ -4834,96 +5249,147 @@ static int outn(int v) {
   return 0;
 }
 
-/* ---- 第 3 世代で足した道具 (docs/stage017-gcc.md 5.6) ----
- *
- * どれも autoconf の configure が使う。**無いと configure は落ちる
- * のではなく，空の値を掴んで進む** —— それがいちばん悪い */
-
-/* tr の組の範囲 (a-z) を字の並びに開く。開いた後の長さは out の大きさ
- * (512) で打ち切る。'-' が先頭か末尾にあれば字そのものである */
-static void trexpand(char *s, char *out) {
+/* tr の組を字の並びにする。範囲 (a-z)，級 ([:alpha:] など)，逃がし (\n と 8 進) を
+ * 読む。[a-z] の角括弧は字そのものだが，両方の組にあれば互いに写り合う */
+static int trexpand(char *s, unsigned char *out) {
+  static char *cls[] = { "alpha", "digit", "alnum", "upper", "lower", "space", "blank",
+                         "punct", "cntrl", "xdigit", "print", "graph", 0 };
   int n;
   n = 0;
-  while (*s && n < 511) {
+  while (*s && n < 1024) {
     int a;
     int b;
-    a = (int)(unsigned char)s[0];
-    if (s[1] == '-' && s[2] != 0) {
-      b = (int)(unsigned char)s[2];
-      for (; a <= b && n < 511; a = a + 1) { out[n] = (char)a; n = n + 1; }
-      s = s + 3;
+    if (s[0] == '[' && s[1] == ':') {
+      int k;
+      int c;
+      char *e;
+      e = strstr(s + 2, ":]");
+      if (e == 0) return -1;
+      for (k = 0; cls[k] != 0; k = k + 1)
+        if ((int)strlen(cls[k]) == (int)(e - s - 2)
+            && strncmp(cls[k], s + 2, strlen(cls[k])) == 0) break;
+      if (cls[k] == 0) return -1;
+      for (c = 0; c < 128; c = c + 1) {
+        int up;
+        int lo;
+        int dg;
+        int sp;
+        int hit;
+        up = c >= 'A' && c <= 'Z';
+        lo = c >= 'a' && c <= 'z';
+        dg = c >= '0' && c <= '9';
+        sp = c == ' ' || (c >= 9 && c <= 13);
+        if (k == 0) hit = up || lo;
+        else if (k == 1) hit = dg;
+        else if (k == 2) hit = up || lo || dg;
+        else if (k == 3) hit = up;
+        else if (k == 4) hit = lo;
+        else if (k == 5) hit = sp;
+        else if (k == 6) hit = c == ' ' || c == 9;
+        else if (k == 7) hit = c > 32 && c < 127 && !up && !lo && !dg;
+        else if (k == 8) hit = c < 32 || c == 127;
+        else if (k == 9) hit = dg || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        else if (k == 10) hit = c >= 32 && c < 127;
+        else hit = c > 32 && c < 127;
+        if (hit) { out[n] = (unsigned char)c; n = n + 1; }
+      }
+      s = e + 2;
       continue;
     }
-    out[n] = (char)a;
-    n = n + 1;
+    a = (int)(unsigned char)*s;
     s = s + 1;
+    if (a == '\\' && *s) {
+      if (*s >= '0' && *s <= '7') {
+        int k;
+        a = 0;
+        for (k = 0; k < 3 && *s >= '0' && *s <= '7'; k = k + 1) { a = a * 8 + (*s - '0'); s = s + 1; }
+        a = a & 255;
+      } else {
+        a = (int)(unsigned char)*s;
+        s = s + 1;
+        if (a == 'n') a = '\n';
+        else if (a == 't') a = '\t';
+        else if (a == 'r') a = '\r';
+      }
+    }
+    b = a;
+    if (s[0] == '-' && s[1] != 0) { b = (int)(unsigned char)s[1]; s = s + 2; }
+    for (; a <= b && n < 1024; a = a + 1) { out[n] = (unsigned char)a; n = n + 1; }
   }
-  out[n] = 0;
+  return n;
 }
 
-static char trfb[512];
-static char trtb[512];
-
-/* 字の入替え・削除 (tr)。-d と組の入替えだけを受ける。組には範囲
- * (a-z) を書ける (scripts の台本が `tr a-z A-Z` の形で使う)。
- * 級 ([:alpha:] など) と -s は受けない (名指しで拒む) */
+/* 字の入替え・削除・まとめ (tr [-cds] 組1 [組2]。POSIX) */
 static int t_tr(int ac, char **av) {
-  char *from;
-  char *to;
+  static unsigned char f[1100];
+  static unsigned char t[1100];
+  int map[256];
+  char sq[256];
+  char *a[2];
+  int na;
   int del;
+  int squ;
+  int com;
   int i;
+  int nf;
+  int nt;
   int c;
-  int k;
-  int n;
-  del = 0;
-  from = 0;
-  to = 0;
+  int last;
+  FILE *in;
+  char ob[1024];
+  int on;
+  na = del = squ = com = 0;
   for (i = 1; i < ac; i = i + 1) {
-    if (av[i][0] == '-' && av[i][1] != 0) {
-      if (strchr(av[i], 'd')) del = 1;
-      if (strchr(av[i], 's') || strchr(av[i], 'c')) {
-        errs("tr: -s and -c are not supported\n");
-        return 2;
+    if (av[i][0] == '-' && av[i][1] != 0 && na == 0) {
+      char *q;
+      for (q = av[i] + 1; *q; q = q + 1) {
+        if (*q == 'd') del = 1;
+        else if (*q == 's') squ = 1;
+        else if (*q == 'c' || *q == 'C') com = 1;
+        else { errs("tr: unknown option "); errs(av[i]); errs("\n"); return 2; }
       }
       continue;
     }
-    if (from == 0) from = av[i];
-    else if (to == 0) to = av[i];
+    if (na < 2) { a[na] = av[i]; na = na + 1; }
   }
-  if (from == 0) return 2;
-  if (strstr(from, "[:") || (to && strstr(to, "[:"))) {
-    errs("tr: character classes are not supported\n");
-    return 2;
+  if (na == 0 || (na == 1 && !del && !squ)) { errs("tr: missing operand\n"); return 2; }
+  nf = trexpand(a[0], f);
+  nt = na > 1 ? trexpand(a[1], t) : 0;
+  if (nf < 0 || nt < 0) { errs("tr: bad character class\n"); return 2; }
+  if (com) {
+    char has[256];
+    memset(has, 0, sizeof has);
+    for (i = 0; i < nf; i = i + 1) has[f[i]] = 1;
+    nf = 0;
+    for (i = 0; i < 256; i = i + 1) if (!has[i]) { f[nf] = (unsigned char)i; nf = nf + 1; }
   }
-  if (!del && to == 0) return 2;
-  trexpand(from, trfb);
-  from = trfb;
-  if (to != 0) { trexpand(to, trtb); to = trtb; }
-  n = (int)strlen(from);
-  {
-    FILE *f;
-    char ob[1024];
-    int on;
-    f = inopen();
-    if (f == 0) return 1;
-    on = 0;
-    for (;;) {
-      c = fgetc(f);
-      if (c == EOF) break;
-      k = 0;
-      while (k < n && from[k] != c) k = k + 1;
-      if (k < n) {
-        if (del) continue;
-        if (k < (int)strlen(to)) c = to[k];
-        else c = to[strlen(to) - 1];
-      }
-      ob[on] = (char)c;
-      on = on + 1;
-      if (on == 1024) { emit(ob, on); on = 0; }
+  for (i = 0; i < 256; i = i + 1) { map[i] = i; sq[i] = 0; }
+  if (del) {
+    for (i = 0; i < nf; i = i + 1) map[f[i]] = -1;
+  } else if (na > 1 && nt > 0) {
+    for (i = 0; i < nf; i = i + 1) {
+      map[f[i]] = t[i < nt ? i : nt - 1];
     }
-    if (on > 0) emit(ob, on);
-    inclose(f);
   }
+  /* -s は，最後の組の字の並びを 1 つにする */
+  if (squ) {
+    if (na > 1) for (i = 0; i < nt; i = i + 1) sq[t[i]] = 1;
+    else for (i = 0; i < nf; i = i + 1) sq[f[i]] = 1;
+  }
+  in = inopen();
+  if (in == 0) return 1;
+  on = 0;
+  last = -1;
+  while ((c = fgetc(in)) != EOF) {
+    c = map[c];
+    if (c < 0 || (sq[c] && c == last)) continue;
+    last = c;
+    ob[on] = (char)c;
+    on = on + 1;
+    if (on == 1024) { emit(ob, on); on = 0; }
+  }
+  if (on > 0) emit(ob, on);
+  inclose(in);
   return 0;
 }
 
@@ -5454,7 +5920,7 @@ static char *knownnames[] = {
   ":", "true", "false", "echo", "cd", "pwd", "set", "shift", "unset",
   "export", "eval", "read", "exit", "return", "break", "continue", "umask", ".", "trap", "kill",
   "printf", "test", "[", "local", "exec", "command", "env",
-  "cat", "head", "tail", "rm", "mkdir", "grep", "egrep", "fgrep", "ls", "diff", "cmp",
+  "cat", "head", "tail", "rm", "mkdir", "grep", "egrep", "fgrep", "ls", "rmdir", "sleep", "uniq", "od", "diff", "cmp",
   "getconf", "cp", "mv", "ln", "uname", "tr", "expr", "basename",
   "dirname", "wc", "sort", "touch", "chmod", "mktemp", "cut", "sha1sum",
   "date", "find", 0
@@ -6350,6 +6816,10 @@ static int tool(int ac, char **av, int *st) {
   if (strcmp(c, "grep") == 0) { *st = t_grep(ac, av); return 1; }
   if (strcmp(c, "egrep") == 0 || strcmp(c, "fgrep") == 0) { *st = t_grep(ac, av); return 1; }
   if (strcmp(c, "ls") == 0) { *st = t_ls(ac, av); return 1; }
+  if (strcmp(c, "rmdir") == 0) { *st = t_rmdir(ac, av); return 1; }
+  if (strcmp(c, "sleep") == 0) { *st = t_sleep(ac, av); return 1; }
+  if (strcmp(c, "uniq") == 0) { *st = t_uniq(ac, av); return 1; }
+  if (strcmp(c, "od") == 0) { *st = t_od(ac, av); return 1; }
   if (strcmp(c, "diff") == 0) { *st = t_diff(ac, av); return 1; }
   if (strcmp(c, "cmp") == 0) { *st = t_cmp(ac, av); return 1; }
   if (strcmp(c, "getconf") == 0) { *st = t_getconf(ac, av); return 1; }

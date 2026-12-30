@@ -297,15 +297,19 @@ if [ -n "$hostcc" ] && command -v "${DASH:-dash}" > /dev/null 2>&1; then
     r=$?
     grep -v '^ok' "$out/sh7h.log" | head -10
     report $r "check: ホスト版の sh7 と sed5 が dash と GNU の道具と同じ出力を出す"
-    sh tools/sh7.sh stone "$out/sh7" tmp/build/sh7 tmp/build/sed5 > "$out/sh7s.log" 2>&1
+    sh tools/sh7.sh stone "$out/sh7" tmp/build/sh7 tmp/build/sed5 tmp/build/awk2 > "$out/sh7s.log" 2>&1
     r=$?
     grep -v '^ok' "$out/sh7s.log" | head -10
     report $r "stone: stone で組んだ sh7 と sed5 が stone の OS の上で同じ出力を出す"
     if [ -f docs/external/gcc7/libiberty/configure ]; then
-        sh tools/sh7.sh configure "$out/sh7" > "$out/sh7c.log" 2>&1
+        parts="libiberty libcpp libdecnumber libbacktrace zlib"
+        # GMP などの書庫が要る部品
+        [ -d tmp/g7/pre ] && [ -d docs/external/gmp ] && parts="$parts gmp mpfr mpc gcc top"
+        # shellcheck disable=SC2086
+        sh tools/sh7.sh configure "$out/sh7" $parts > "$out/sh7c.log" 2>&1
         r=$?
         sed 's/^/   /' "$out/sh7c.log"
-        report $r "configure: libiberty の configure が dash と同じ結果を出す"
+        report $r "configure: GCC の部品 ($parts) の configure が dash と同じ見出しを作る"
     else
         echo "skip GCC のソースが無い (sh tools/fetch.sh gcc7)。**configure は検査していない**"
     fi
@@ -397,7 +401,7 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         report $r "driver: xgcc と xg++ が stone の OS の上で，ソースから動く実行形式を作る"
         sh tools/gen20.sh libgcc > "$out/libgcc.log" 2>&1
         report $? "$(tail -1 "$out/libgcc.log")"
-        for k in installed libgcc-self autoconf; do
+        for k in installed libgcc-self autoconf gcc-conf; do
             sh tools/gen20.sh $k > "$out/$k.log" 2>&1
             r=$?
             grep '^FAIL' "$out/$k.log" | head -10

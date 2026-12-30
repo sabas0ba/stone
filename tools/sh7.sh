@@ -4,10 +4,11 @@
 #   sh7.sh host             ホスト版を tmp/sh7/bin に組む (SH_HOST)
 #   sh7.sh want <作業>      tests/stage020/sh の台本をホストの dash と GNU の道具で走らせる
 #   sh7.sh check-host <作業> 同じ台本をホスト版の sh7 と sed5 で走らせて比べる
-#   sh7.sh stone <作業> <sh7> <sed5>
+#   sh7.sh stone <作業> <sh7> <sed5> <awk2>
 #                           同じ台本を stone の OS の上で走らせて比べる
-#   sh7.sh configure <作業> GCC の libiberty の configure を dash とホスト版の sh7 で走らせ，
-#                           出力と作ったファイルを比べる。sh7 の側の PATH には stone の
+#   sh7.sh configure <作業> <部品>...
+#                           GCC の部品 (libiberty・gcc・gmp など。top は最上位) の configure を
+#                           dash とホスト版の sh7 で走らせ，作った見出しを比べる。sh7 の側の PATH には stone の
 #                           道具と gcc・ar・ranlib・perl・make だけを置く
 #
 # 台本は 1 つずつ空の作業の置き場で走らせる。
@@ -30,8 +31,8 @@ build_host() {
         -Istage017 -o "$bin/sh" stage020/sh7.c stage017/re2.c
     "$HOSTCC" -std=c89 -pedantic -Wall -Wextra -Werror -Wno-unused-but-set-variable -O1 \
         -Istage017 -o "$bin/sed" stage020/sed5.c stage017/re2.c
-    "$HOSTCC" -w -O1 -Istage017 -o "$bin/awk" stage017/awk1.c stage017/re2.c stage017/awkfmt1.c
-    for t in grep egrep fgrep ls; do ln -sf sh "$bin/$t"; done
+    "$HOSTCC" -w -O1 -Istage017 -o "$bin/awk" stage020/awk2.c stage017/re2.c stage017/awkfmt1.c
+    for t in grep egrep fgrep ls true false; do ln -sf sh "$bin/$t"; done
 }
 
 # 台本すべてを $3 (シェル) と $2 (PATH) で走らせ，$1/<名前>.out に置く
@@ -64,8 +65,9 @@ stone() {
     r="$1/root"
     rm -rf "$r"
     mkdir -p "$r/bin" "$r/tmp" "$r/t"
-    for t in sh grep egrep fgrep ls; do cp "$2" "$r/bin/$t"; done
+    for t in sh grep egrep fgrep ls true false; do cp "$2" "$r/bin/$t"; done
     cp "$3" "$r/bin/sed"
+    cp "$4" "$r/bin/awk"
     for n in $names; do cp "tests/stage020/sh/$n.sh" "$r/t/"; done
     {
         echo 'PATH=/bin; export PATH'
@@ -78,33 +80,43 @@ stone() {
     compare "$1" "$1/stone"
 }
 
+# 部品 $2 の configure を dash と sh7 で走らせて比べる
 configure() {
-    s=$repo_root/docs/external/gcc7/libiberty
-    [ -f "$s/configure" ] || die "GCC のソースが無い (sh tools/fetch.sh gcc7)"
-    rm -rf "$1/dash" "$1/sh7" "$1/tools"
-    mkdir -p "$1/dash" "$1/sh7" "$1/tools"
-    for t in gcc as ld ar ranlib perl make; do
-        p=$(command -v $t) && ln -s "$p" "$1/tools/$t"
+    n=$2 s=$repo_root/docs/external/gcc7/$2 x=
+    g="$repo_root/tmp/g7/pre"
+    lib="--with-gmp=$g --with-mpfr=$g --with-mpc=$g"
+    tgt="--target=riscv32-unknown-elf --enable-languages=c,c++ --disable-nls --disable-bootstrap
+         --disable-multilib --disable-shared --without-isl"
+    case "$n" in
+    gmp) s=$repo_root/docs/external/gmp x=--disable-assembly ;;
+    mpfr | mpc) s=$repo_root/docs/external/$n x=$lib ;;
+    top) s=$repo_root/docs/external/gcc7 x="$lib $tgt" ;;
+    gcc) x="$lib $tgt" ;;
+    libcpp | libdecnumber) x=$tgt ;;
+    esac
+    [ -f "$s/configure" ] || die "ソースが無い: $n (sh tools/fetch.sh)"
+    w="$1/conf/$n"
+    rm -rf "$w"
+    mkdir -p "$w/dash" "$w/sh7" "$w/tools"
+    for t in gcc g++ cc c++ as ld ar ranlib nm objdump strip perl make m4; do
+        p=$(command -v $t) && ln -s "$p" "$w/tools/$t"
     done
     t=$(sh "$repo_root/docs/external/gcc7/config.guess")
     d=$(command -v "${DASH:-dash}")
-    (cd "$1/dash" && env -i PATH=/usr/bin:/bin CONFIG_SHELL="$d" "$d" "$s/configure" \
-        --srcdir="$s" --build="$t" --host="$t" > log 2>&1) || die "dash の configure が落ちた"
+    # shellcheck disable=SC2086
+    (cd "$w/dash" && env -i PATH=/usr/bin:/bin CONFIG_SHELL="$d" "$d" "$s/configure" \
+        --srcdir="$s" --build="$t" --host="$t" $x > log 2>&1) || die "dash の configure が落ちた: $n"
     rc=0
-    (cd "$1/sh7" && env -i PATH="$bin:$1/tools" CONFIG_SHELL="$bin/sh" "$bin/sh" "$s/configure" \
-        --srcdir="$s" --build="$t" --host="$t" > log 2>&1) || { tail -3 "$1/sh7/log"; rc=1; }
-    cmp "$1/dash/config.h" "$1/sh7/config.h" || rc=1
-    # シェルと道具の経路だけは違ってよい
-    for f in Makefile testsuite/Makefile log; do
-        for k in dash sh7; do
-            sed "s|$bin/sh|SHELL|; s|$d|SHELL|; s|^\\(checking for [ef]*grep.*\\.\\.\\.\\) .*|\\1 GREP|
-                 s|^\\([EF]*GREP = \\).*|\\1|; s|^\\(INSTALL = \\).*|\\1|
-                 s|\\(BSD-compatible install\\.\\.\\.\\) .*|\\1|" "$1/$k/$f" > "$1/$k.norm"
-        done
-        diff "$1/dash.norm" "$1/sh7.norm" | head -10
-        cmp -s "$1/dash.norm" "$1/sh7.norm" || rc=1
+    # shellcheck disable=SC2086
+    (cd "$w/sh7" && env -i PATH="$bin:$w/tools" CONFIG_SHELL="$bin/sh" "$bin/sh" "$s/configure" \
+        --srcdir="$s" --build="$t" --host="$t" $x > log 2>&1) || { tail -3 "$w/sh7/log"; rc=1; }
+    # 見出しはバイト単位で比べる。Makefile と画面の出力は道具の経路が違うので比べない
+    h=0
+    for f in $(cd "$w/dash" && find . -name '*.h' ! -name 'conftest*'); do
+        h=$((h + 1))
+        cmp "$w/dash/$f" "$w/sh7/$f" || rc=1
     done
-    [ $rc = 0 ] && echo "ok    configure (検査 $(grep -c '^checking' "$1/sh7/log") 項目)"
+    [ $rc = 0 ] && echo "ok    configure $n (検査 $(grep -c '^checking' "$w/sh7/log") 項目，見出し $h 個が一致)"
     return $rc
 }
 
@@ -114,7 +126,11 @@ case "$cmd" in
 host) build_host ;;
 want) want "$2" ;;
 check-host) run_all "$2/host" "$bin:/usr/bin:/bin" "$bin/sh"; compare "$2" "$2/host" ;;
-stone) stone "$2" "$3" "$4" ;;
-configure) configure "$2" ;;
-*) echo "usage: sh7.sh {host | want <作業> | check-host <作業> | stone <作業> <sh7> <sed5> | configure <作業>}" >&2; exit 2 ;;
+stone) stone "$2" "$3" "$4" "$5" ;;
+configure)
+    w=$2
+    shift 2
+    printf '%s\n' "$@" | xargs -P "$(nproc)" -n 1 sh tools/sh7.sh configure1 "$w" ;;
+configure1) configure "$2" "$3" ;;
+*) echo "usage: sh7.sh {host | want <作業> | check-host <作業> | stone <作業> <sh7> <sed5> <awk2> | configure <作業> <部品>...}" >&2; exit 2 ;;
 esac
