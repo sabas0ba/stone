@@ -63,6 +63,7 @@ for f in tests/stage020/c/*.c tests/stage018/c/*.c; do
     cp "$f" "$cc/root/"
 done
 cp tests/stage018/c/abi.s "$cc/root/abi_asm.s"
+cp tests/stage020/nas2/far.s "$cc/root/"
 # C++ の試験の前処理はホストの cpp にさせる (stone の npp1 は C のもの)
 xtests=""
 if [ -n "$hostcc" ]; then
@@ -89,6 +90,7 @@ bads="bad_ld bad_ldarg bad_mod bad_ptr bad_suffix"
     echo 'echo "rc libsf1 $?"'
     echo 'nas2 -o libsf1.o libsf1.s'
     echo 'nas2 -o abi_asm.o abi_asm.s'
+    echo 'nas2 -o far.o far.s'
     for b in $ctests; do
         extra=""
         [ "$b" = abi ] && extra=" abi_asm.o"
@@ -157,6 +159,22 @@ if [ -n "$hostcc" ]; then
     tmp/ncc2/host/ncc2 -o "$out/host-ncc2.s" tmp/build/ncc2.i 2> /dev/null \
         && cmp -s "$out/host-ncc2.s" tmp/build/ncc2.s
     report $? "same: ncc2.s (種が訳した ncc2 自身)"
+else
+    echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
+fi
+
+section "nas2: 届かない条件分岐を，逆の条件と j の組にする"
+
+sh verify/nas2far.sh "$cc/out/far.o" > "$out/far.txt" 2>&1
+diff -u tests/stage020/nas2/far.expect "$out/far.txt" | head -10
+cmp -s tests/stage020/nas2/far.expect "$out/far.txt"
+report $? "far: 分岐の形と行き先が期待と一致する"
+
+section "libc30 の整数の補助関数 (gccrt.c)"
+
+if [ -n "$hostcc" ]; then
+    "${HOSTCC:-gcc}" -O1 -w -fno-builtin -o "$out/gccrt" tests/stage020/gccrt.c && "$out/gccrt"
+    report $? "gccrt: シフト・乗算・比較・桁を数える関数がホストの演算と一致する"
 else
     echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
 fi
@@ -301,6 +319,13 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         sed 's/^/   /' "$out/cc1$o.log"
         [ -e "$out/cc1$o.ok" ]
         report $? "cc1: stone の OS で走らせた cc1 $o の出力が，ホストの g++ で組んだものと一致する"
+    done
+    printf '%s\n' -O0 -O2 -O3 -Os | xargs -P 2 -I '{}' sh -c \
+        'sh tools/gen20.sh gcc-run "$1" > "$2/run$1.log" 2>&1 && : > "$2/run$1.ok"' sh '{}' "$out"
+    for o in -O0 -O2 -O3 -Os; do
+        sed 's/^/   /' "$out/run$o.log"
+        [ -e "$out/run$o.ok" ]
+        report $? "gcc: cc1 $o の出力を nas2 と nld2 で組み，stone の OS で走らせると，試験と ncc2 が正しく動く"
     done
     if [ "${STONE_GEN20_SELF:-}" = 1 ]; then
         sh tools/gen20.sh self > "$out/self.log" 2>&1

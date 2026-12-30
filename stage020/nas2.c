@@ -185,6 +185,10 @@ static long pcrelcnt;
 static long licnt;
 static unsigned char *litwo;    /* li の判断 (1 パス目の結果) */
 static long litwocap;
+static long brcnt;
+static unsigned char *brfar;    /* 遠い条件分岐の印 (branch) */
+static long brfarcap;
+static int moved;               /* 2 パス目をやり直す */
 static int ifstack[MAXSTACK];   /* 1: 有効 */
 static int ifdone[MAXSTACK];
 static int nif;
@@ -298,6 +302,8 @@ static void defsym(struct sym *s, int sec, long long val)
 {
     if (s->defpass == pass && s->sec != S_ABS && s->sec != S_ALIAS)
         fatal("記号の二重定義", s->name);
+    if (pass == 2 && (s->sec != sec || s->val != val))
+        moved = 1;              /* 前に使った値が古い */
     s->sec = sec;
     s->val = val;
     s->alias = 0;
@@ -1356,6 +1362,35 @@ static void lo_rel(struct sym *l, int stype)
     addrel(here(), stype ? R_RISCV_PCREL_LO12_S : R_RISCV_PCREL_LO12_I, l, 0);
 }
 
+/* 条件分岐。同じ節の行き先が ±4 KiB に届かなければ，条件を逆にした分岐で j を
+ * 飛び越す形にする (GAS と同じ)。届くかは 2 パス目で分かるので，届かないものに
+ * 印を付けて 2 パス目をやり直す。印は消さないので，やり直しは必ず終わる */
+static void branch(int f3, int r1, int r2, const char *s)
+{
+    long idx = brcnt++, off = here();
+    struct val v;
+    int sec;
+    long long to;
+    if (idx >= brfarcap) {
+        long nc = brfarcap ? brfarcap * 2 : 256;
+        brfar = xrealloc(brfar, nc);
+        memset(brfar + brfarcap, 0, nc - brfarcap);
+        brfarcap = nc;
+    }
+    if (pass == 2 && !brfar[idx]) {
+        evalstr(s, &v);
+        if (v.s && v.s->bind != STB_WEAK && symloc(v.s, &sec, &to) && sec == cur
+            && (to + v.c - off < -4096 || to + v.c - off > 4094))
+            brfar[idx] = moved = 1;
+    }
+    if (brfar[idx]) {
+        emit32(enc_b(0x63, f3 ^ 1, r1, r2, 8));
+        emit32(enc_j(0x6f, 0, target(s, off + 4, R_RISCV_JAL)));
+        return;
+    }
+    emit32(enc_b(0x63, f3, r1, r2, target(s, off, R_RISCV_BRANCH)));
+}
+
 /* li rd, imm (RV32)。1 命令で済まなければ lui + addi */
 static void do_li(int rd, const char *s)
 {
@@ -1381,6 +1416,10 @@ static void do_li(int rd, const char *s)
         two = litwo[idx];
         if (unk)
             fatal("li の値が決まらない", s);
+        if (!two && (v < -2048 || v > 2047)) {
+            litwo[idx] = 1;     /* 分岐が延びて，番地の差が 1 命令に収まらなくなった */
+            two = moved = 1;
+        }
     }
     if (!two) {
         emit32(enc_i(0x13, 0, rd, 0, (long)v));
@@ -1490,8 +1529,7 @@ static int instruction(const char *name, char *args)
             needargs(n, 3, name);
             {
                 int r1 = reg(a[0]), r2 = reg(a[1]);
-                long d = target(a[2], off, R_RISCV_BRANCH);
-                emit32(enc_b(in->op, in->f3, r1, r2, d));
+                branch(in->f3, r1, r2, a[2]);
             }
             return 1;
         case K_LUI:
@@ -1610,14 +1648,9 @@ static int instruction(const char *name, char *args)
         for (i = 0; zb[i]; i++)
             if (strcmp(name, zb[i]) == 0) {
                 int r;
-                long d;
                 needargs(n, 2, name);
                 r = reg(a[0]);
-                d = target(a[1], off, R_RISCV_BRANCH);
-                if (zswap[i])
-                    emit32(enc_b(0x63, zf3[i], 0, r, d));
-                else
-                    emit32(enc_b(0x63, zf3[i], r, 0, d));
+                branch(zf3[i], zswap[i] ? 0 : r, zswap[i] ? r : 0, a[1]);
                 return 1;
             }
     }
@@ -1628,12 +1661,10 @@ static int instruction(const char *name, char *args)
         for (i = 0; sb[i]; i++)
             if (strcmp(name, sb[i]) == 0) {
                 int r1, r2;
-                long d;
                 needargs(n, 3, name);
                 r1 = reg(a[0]);
                 r2 = reg(a[1]);
-                d = target(a[2], off, R_RISCV_BRANCH);
-                emit32(enc_b(0x63, sf3[i], r2, r1, d));
+                branch(sf3[i], r2, r1, a[2]);
                 return 1;
             }
     }
@@ -2686,6 +2717,7 @@ static void runpass(char *text)
     localcnt = 0;
     pcrelcnt = 0;
     licnt = 0;
+    brcnt = 0;
     lineno = 0;
     for (i = 0; i < nsec; i++) {
         secs[i].size = 0;
@@ -3138,7 +3170,16 @@ int main(int argc, char **argv)
     pass = 1;
     runpass(text);
     pass = 2;
-    runpass(text);
+    do {
+        struct sym *q;
+        int h;
+        moved = 0;
+        for (h = 0; h < 4096; h++)
+            for (q = symtab[h]; q; q = q->next)
+                if (q->defpass == 2)
+                    q->defpass = 1;     /* やり直しの前の定義。値は残す */
+        runpass(text);
+    } while (moved);
     writeelf();
     {
         FILE *outf = stdout;
