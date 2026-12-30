@@ -287,6 +287,32 @@ else
     echo "skip ホストの g++ が無い (HOSTCXX)。**この節は検査していない**"
 fi
 
+section "sh7 と sed5: autoconf の configure が使う形"
+
+if [ -n "$hostcc" ] && command -v "${DASH:-dash}" > /dev/null 2>&1; then
+    sh tools/sh7.sh host > "$out/sh7.log" 2>&1
+    report $? "host: sh7 と sed5 がホストの cc の警告なしで組める"
+    sh tools/sh7.sh want "$out/sh7" > /dev/null 2>&1
+    sh tools/sh7.sh check-host "$out/sh7" > "$out/sh7h.log" 2>&1
+    r=$?
+    grep -v '^ok' "$out/sh7h.log" | head -10
+    report $r "check: ホスト版の sh7 と sed5 が dash と GNU の道具と同じ出力を出す"
+    sh tools/sh7.sh stone "$out/sh7" tmp/build/sh7 tmp/build/sed5 > "$out/sh7s.log" 2>&1
+    r=$?
+    grep -v '^ok' "$out/sh7s.log" | head -10
+    report $r "stone: stone で組んだ sh7 と sed5 が stone の OS の上で同じ出力を出す"
+    if [ -f docs/external/gcc7/libiberty/configure ]; then
+        sh tools/sh7.sh configure "$out/sh7" > "$out/sh7c.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/sh7c.log"
+        report $r "configure: libiberty の configure が dash と同じ結果を出す"
+    else
+        echo "skip GCC のソースが無い (sh tools/fetch.sh gcc7)。**configure は検査していない**"
+    fi
+else
+    echo "skip ホストの cc か dash が無い。**この節は検査していない**"
+fi
+
 section "GCC 7.5.0 の libiberty と生成器 (docs/stage020-cxx.md 6 章)"
 
 if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
@@ -371,7 +397,7 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         report $r "driver: xgcc と xg++ が stone の OS の上で，ソースから動く実行形式を作る"
         sh tools/gen20.sh libgcc > "$out/libgcc.log" 2>&1
         report $? "$(tail -1 "$out/libgcc.log")"
-        for k in installed libgcc-self; do
+        for k in installed libgcc-self autoconf; do
             sh tools/gen20.sh $k > "$out/$k.log" 2>&1
             r=$?
             grep '^FAIL' "$out/$k.log" | head -10
