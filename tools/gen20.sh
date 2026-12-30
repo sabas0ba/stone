@@ -9,6 +9,10 @@
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
 #   gen20.sh link-cc1    cc1 を stone の OS の実行形式に組む (tmp/gen20/bin/cc1)
+#   gen20.sh self        cc1 の単位すべてを stone の OS の上の ncc2 と nas2 で訳し，
+#                        .o を host 版の道具のものと比べる。途中から続けられる
+#   gen20.sh self-link   cc1 を stone の OS の上の nar1 と nld2 で結合し，host 版の道具の
+#                        cc1 と比べる
 #   gen20.sh cc1 "<選択肢>" [<file.c>...]
 #                        cc1 を stone の OS で走らせ，.s と診断を host の cc1 と比べる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
@@ -41,6 +45,7 @@ h="$repo_root/tmp/ncc2/host"
 HOSTCC=${HOSTCC:-gcc}
 jobs=${STONE_GEN20_JOBS:-$(nproc)}
 
+self_max=${STONE_GEN20_SELF_MAX:-8000000}   # self の 1 束の，前処理した大きさの合計
 run_jobs=${STONE_GEN20_RUN_JOBS:-2}     # 同時に動かす QEMU の数
 all_gens='gengenrtl genchecksum genhooks gengtype gencheck genmodes genconstants
     genenums genmddeps gencfn-macros genmatch genattr genattr-common gencodes
@@ -287,6 +292,109 @@ link_cc1() {
     echo "cc1: $(wc -c < "$work/bin/cc1") バイト"
 }
 
+# 単位の表 $1 (cc1・cc1c) を，前処理した大きさの合計が self_max を超えないように
+# 束に分ける。束の名前と単位の部品の名前を並べて出す
+self_batches() {
+    awk -F'\t' '$2 == "ok" { print $1 }' "$work/objs-$1.txt" | tr / _ | sed 's|\.o$||' \
+        | while read -r b; do echo "$b $(wc -c < "$work/obj/$b.i")"; done \
+        | awk -v k="$1" -v max="$self_max" '
+            n == 0 || sum + $2 > max { n++; sum = 0 }
+            { sum += $2; printf "%s-%03d %s\n", k, n, $1 }'
+}
+
+# 束 $1 の単位を，stone の OS の上の ncc2 と nas2 で訳す。host 版の道具の .o と
+# 同じなら，その束の印を置く (止まっても，印のある束は飛ばして続きから始められる)
+self_batch() {
+    d="$work/self/$1"
+    rm -rf "$d"
+    mkdir -p "$d/root"
+    cp "$work/self/bin/ncc2" "$work/self/bin/nas2" "$d/root/"
+    flag=
+    case "$1" in cc1-*) flag='-x c++ ' ;; esac
+    awk -v b="$1" '$1 == b { print $2 }' "$work/self/batches.txt" > "$d/list"
+    while read -r b; do
+        f=$flag
+        case "$b" in gmp_* | mpfr_* | mpc_*) f=-mlong-double-64\  ;; esac
+        cp "$work/obj/$b.i" "$d/root/"
+        echo "ncc2 $f-o t.s $b.i"
+        echo "echo \"ncc2 $b \$?\""
+        echo "nas2 -o $b.o t.s"
+        echo "echo \"nas2 $b \$?\""
+    done < "$d/list" > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_IMGSIZE=268435456 \
+        sh tools/os18.sh run "$d/root" "$d/out" || return 1
+    bad=0
+    while read -r b; do
+        cmp -s "$d/out/$b.o" "$work/obj/$b.o" || { echo "FAIL  $b"; bad=1; }
+    done < "$d/list"
+    [ "$bad" = 0 ] || return 1
+    rm -rf "$d/root" "$d/out"
+    : > "$work/self/$1.ok"
+    echo "ok    $1 ($(grep -c . "$d/list") 単位)"
+}
+
+# cc1 の単位すべてを stone の OS の上で訳し，host 版の道具の .o と比べる
+self() {
+    mkdir -p "$work/self/bin"
+    for p in ncc2 nas2 nld2 nar1; do
+        s=stage020/$p.c
+        [ -f "$s" ] || s=stage018/$p.c
+        sh tools/ncc20.sh app "$work/lib" "$work/self/bin/$p.new" "$s"
+        if ! cmp -s "$work/self/bin/$p.new" "$work/self/bin/$p"; then
+            mv "$work/self/bin/$p.new" "$work/self/bin/$p"
+            rm -f "$work"/self/*.ok     # 道具が変われば，前の結果は使えない
+        fi
+    done
+    { self_batches cc1; self_batches cc1c; } > "$work/self/batches.new"
+    # 入力が変わっても前の結果は使えない
+    awk '{ print $2 }' "$work/self/batches.new" | while read -r b; do
+        cksum < "$work/obj/$b.i"; done > "$work/self/sum.new"
+    if ! cmp -s "$work/self/batches.new" "$work/self/batches.txt" \
+        || ! cmp -s "$work/self/sum.new" "$work/self/sum.txt"; then
+        rm -f "$work"/self/*.ok
+        mv "$work/self/batches.new" "$work/self/batches.txt"
+        mv "$work/self/sum.new" "$work/self/sum.txt"
+    fi
+    awk '{ print $1 }' "$work/self/batches.txt" | sort -u | while read -r b; do
+        [ -e "$work/self/$b.ok" ] || echo "$b"
+    done | xargs -P "$run_jobs" -n 1 sh tools/gen20.sh self-batch || true
+    n=$(awk '{ print $1 }' "$work/self/batches.txt" | sort -u | grep -c .)
+    ok=$(find "$work/self" -maxdepth 1 -name '*.ok' | grep -c .) || true
+    echo "self: $(grep -c . "$work/self/batches.txt") 単位を $n 束に分け，$ok 束が一致"
+    [ "$n" -gt 0 ] && [ "$ok" = "$n" ]
+}
+
+# cc1 を stone の OS の上の nar1 と nld2 で結合し，host 版の道具の cc1 と比べる
+self_link() {
+    d="$work/self/link"
+    rm -rf "$d"
+    mkdir -p "$d/root/o" "$d/root/l"
+    cp "$work/self/bin/nld2" "$work/self/bin/nar1" "$work/lib/libc30.a" stage020/app30.lds "$d/root/"
+    cp "$work/lib/libc30_posix_crt0_s.o" "$d/root/crt0.o"
+    # sh2 の引数の数には限りがあるので，C++ の単位も書庫に入れ，丸ごと結合する。
+    # 書庫へは何度かに分けて足す。単位の順は host 版と同じにする
+    n=0
+    for f in $(oklist "$work/objs-cc1.txt"); do
+        n=$((n + 1))
+        cp "$f" "$d/root/o/$n"
+    done
+    for f in $(oklist "$work/objs-cc1c.txt"); do cp "$f" "$d/root/l/"; done
+    {
+        (cd "$d/root" && for f in $(oklist "$work/objs-cc1c.txt"); do echo "l/${f##*/}"; done) \
+            | xargs -n 50 echo nar1 rcs cc1lib.a
+        (i=0; while [ $i -lt $n ]; do i=$((i + 1)); echo "o/$i"; done) \
+            | xargs -n 50 echo nar1 rcs cc1obj.a
+        echo "echo \"nar1 \$?\""
+        echo 'nld2 -T app30.lds -o cc1 crt0.o --whole-archive cc1obj.a --no-whole-archive cc1lib.a libc30.a'
+        echo "echo \"nld2 \$?\""
+    } > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=4096 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    cmp -s "$d/out/cc1" "$work/bin/cc1" || { head -5 "$d/out.console"; echo "FAIL  self-link: cc1"; return 1; }
+    rm -rf "$d/root" "$d/out/o" "$d/out/l"
+    echo "ok    self-link: cc1 ($(wc -c < "$work/bin/cc1") バイト)"
+}
+
 # .word の値を 32 bit の符号なしに揃える。GCC は浮動小数点の定数を host の long の
 # 配列で持ち，同じ 32 bit の値を，long が 64 bit なら正，32 bit なら負で書く
 norm_word() {
@@ -518,6 +626,9 @@ objs) objs "$1" ;;
 iberty) iberty ;;
 link) link "$1" ;;
 link-cc1) link_cc1 ;;
+self) self ;;
+self-batch) self_batch "$1" ;;
+self-link) self_link ;;
 cc1) cc1_same "$@" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
@@ -538,5 +649,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1c> | objs <c|cxx|cc1|cc1c> | link <build/genX> | link-cc1 | cc1 <opt> [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1c> | objs <c|cxx|cc1|cc1c> | link <build/genX> | link-cc1 | self | self-link | cc1 <opt> [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac

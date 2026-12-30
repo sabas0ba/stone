@@ -302,6 +302,16 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         [ -e "$out/cc1$o.ok" ]
         report $? "cc1: stone の OS で走らせた cc1 $o の出力が，ホストの g++ で組んだものと一致する"
     done
+    if [ "${STONE_GEN20_SELF:-}" = 1 ]; then
+        sh tools/gen20.sh self > "$out/self.log" 2>&1
+        r=$?
+        grep '^FAIL' "$out/self.log" | head -10
+        report $r "$(tail -1 "$out/self.log") (stone の OS の上の ncc2 と nas2 で訳した .o)"
+        sh tools/gen20.sh self-link > "$out/self-link.log" 2>&1
+        report $? "self-link: stone の OS の上で結合した cc1 が，host 版の道具のものと一致する"
+    else
+        echo "skip cc1 を stone の OS の上で組む節 (1 時間ほどかかる。STONE_GEN20_SELF=1 で走る)"
+    fi
 else
     echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
 fi
