@@ -5,6 +5,7 @@
  * strto 系は stdlib.c の側に足した。
  */
 
+#include <errno.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,11 +90,30 @@ char *strdup(const char *s)
     return p;
 }
 
+/* errno.h の番号の説明。言葉は glibc と同じ (第 30 世代)。無い番号は数で返す */
 char *strerror(int e)
 {
-    static char buf[16];
-    /* 番号を 10 進で返すだけ。メッセージ表はまだ持たない */
-    sprintf(buf, "error %d", e);
+    static const struct { int no; const char *s; } tab[] = {
+        { 0, "Success" }, { EPERM, "Operation not permitted" },
+        { ENOENT, "No such file or directory" }, { EINTR, "Interrupted system call" },
+        { E2BIG, "Argument list too long" }, { ENOEXEC, "Exec format error" },
+        { EBADF, "Bad file descriptor" }, { ENOMEM, "Cannot allocate memory" },
+        { EACCES, "Permission denied" }, { EBUSY, "Device or resource busy" },
+        { EEXIST, "File exists" }, { ENOTDIR, "Not a directory" },
+        { EISDIR, "Is a directory" }, { EINVAL, "Invalid argument" },
+        { EMFILE, "Too many open files" },
+        { ENOTTY, "Inappropriate ioctl for device" },
+        { ENOSPC, "No space left on device" }, { ESPIPE, "Illegal seek" },
+        { ERANGE, "Numerical result out of range" },
+        { ENAMETOOLONG, "File name too long" }, { ENOSYS, "Function not implemented" },
+        { ENOTEMPTY, "Directory not empty" }, { -1, 0 }
+    };
+    static char buf[32];
+    int i;
+    for (i = 0; tab[i].s; i++)
+        if (tab[i].no == e)
+            return (char *)tab[i].s;
+    sprintf(buf, "Unknown error %d", e);
     return buf;
 }
 

@@ -3,14 +3,36 @@
 #
 #   gen20.sh config      GMP・libiberty・gcc/ を stone の libc (libc30) と C++ の
 #                        header (cxxrt1) で configure し，生成物を揃える
-#   gen20.sh units <c|cxx|cc1|cc1c>  単位の一覧 (「obj source」)。c と cxx は生成器に要るもの，
-#                        cc1 は cc1 の C++ の単位，cc1c は cc1 に結合する C の単位
-#   gen20.sh objs <c|cxx|cc1|cc1c>   その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
+#   gen20.sh units <c|cxx|cc1|cc1plus|cc1c>  単位の一覧 (「obj source」)。c と cxx は生成器に要るもの，
+#                        cc1 は cc1 の C++ の単位，cc1plus は cc1plus だけが使う
+#                        C++ の単位，cc1c は cc1 と cc1plus に結合する C の単位
+#   gen20.sh objs <c|cxx|cc1|cc1plus|cc1c>   その単位をホスト版の ncc2 と nas2 で .o にし，表を出す
 #
 #   gen20.sh link <build/genX>   生成器を stone の OS の実行形式に組む
-#   gen20.sh link-cc1    cc1 を stone の OS の実行形式に組む (tmp/gen20/bin/cc1)
-#   gen20.sh cc1 "<選択肢>" [<file.c>...]
-#                        cc1 を stone の OS で走らせ，.s と診断を host の cc1 と比べる
+#   gen20.sh link-cc1 | link-cc1plus
+#                        cc1 か cc1plus を stone の OS の実行形式に組む (tmp/gen20/bin/)
+#   gen20.sh self        cc1 の単位すべてを stone の OS の上の ncc2 と nas2 で訳し，
+#                        .o を host 版の道具のものと比べる。途中から続けられる
+#   gen20.sh self-link   cc1 を stone の OS の上の nar1 と nld2 で結合し，host 版の道具の
+#                        cc1 と比べる
+#   gen20.sh cc1 | cc1plus "<選択肢>" [<file>...]
+#                        cc1 か cc1plus を stone の OS で走らせ，.s と診断を host の cc1 と比べる
+#   gen20.sh gcc-run "<選択肢>"
+#                        GCC の出力を nas2 と nld2 で組み，stone の OS で走らせる
+#   gen20.sh boot        cc1 と cc1plus を GCC 7.5.0 自身で訳した実行形式にする
+#                        (tmp/gen20/bin/{cc1,cc1plus}.gcc)。cc1.gcc などの名前で上の cc1 と
+#                        同じように走らせて比べられる
+#   gen20.sh stage3      boot で作った cc1 と cc1plus を stone の OS の上で走らせ，自分自身の
+#                        単位をすべて訳して .o を比べる。途中から続けられる
+#   gen20.sh src [<gcc7 からの相対のソース>...]
+#                        boot で作った cc1plus に，stone の OS の上で前処理から訳させる
+#   gen20.sh link-driver xgcc・xg++・collect2 を stone の OS の実行形式に組む
+#   gen20.sh driver      それらを stone の OS で走らせ，1 つの命令でソースから実行形式まで作る
+#   gen20.sh libgcc      libgcc.a と crtbegin.o・crtend.o を作る
+#   gen20.sh installed   GCC を /usr/local に据え付けた形の stone の OS で，gcc と g++ を走らせる
+#   gen20.sh libgcc-self 据え付けた gcc に，stone の OS の上で libgcc を作らせて比べる
+#   gen20.sh autoconf    据え付けた gcc と stone のシェルで，libiberty を configure と make で組む
+#   gen20.sh gcc-conf    gcc/ の configure を stone の OS の上で走らせ，auto-host.h を比べる
 #   gen20.sh run all|<genX>...   生成器を組んで stone の OS で走らせ，host の g++ で組んだ
 #                        ものの出力とバイト単位で比べる
 #   gen20.sh iberty      組んだ libiberty を呼ぶ試験を stone の OS で走らせ，ホストの
@@ -33,14 +55,20 @@ ext=$(cd "$repo_root/docs/external" 2> /dev/null && pwd -P) || {
     exit 1
 }
 src="$ext/gcc7"
-work="$repo_root/tmp/gen20"
+work=${STONE_GEN20_WORK:-$repo_root/tmp/gen20}      # 別の作業領域を使う時は絶対経路で渡す
 ref="$repo_root/tmp/g7"
 libc="$repo_root/stage020/libc30/include"
 cxx="$repo_root/stage020/cxxrt1/include"
 h="$repo_root/tmp/ncc2/host"
 HOSTCC=${HOSTCC:-gcc}
+HOSTCXX=${HOSTCXX:-g++}
 jobs=${STONE_GEN20_JOBS:-$(nproc)}
 
+self_max=${STONE_GEN20_SELF_MAX:-8000000}   # self の 1 束の，前処理した大きさの合計
+stage3_max=${STONE_GEN20_STAGE3_MAX:-4000000}   # 同じく stage3 の 1 束
+# gimple-match は，stone の上の cc1plus -O2 で 850 秒ほどかかる。QEMU の既定の打切り
+# (900 秒) では並べて走らせた時に足りない
+export STONE_QEMU_TIMEOUT="${STONE_QEMU_TIMEOUT:-3600}"
 run_jobs=${STONE_GEN20_RUN_JOBS:-2}     # 同時に動かす QEMU の数
 all_gens='gengenrtl genchecksum genhooks gengtype gencheck genmodes genconstants
     genenums genmddeps gencfn-macros genmatch genattr genattr-common gencodes
@@ -148,8 +176,17 @@ config() {
 # glibc から取っているので，libiberty のものを足す
 units() {
     case "$1" in c) k=cc ;; cxx) k=cxx ;; cc1) awk '$1 == "cc1" && $2 == "cxx" { print $3, $4 }' "$ref/units.txt" | sort -u; return ;;
+    cc1plus) awk '$2 != "cxx" { next } $1 == "cc1" { in_cc1[$3] = 1 } $1 == "cc1plus" { u[$3] = $4 }
+                  END { for (o in u) if (!(o in in_cc1)) print o, u[o] }' "$ref/units.txt" | sort; return ;;
     cc1c) cc1c_units; return ;;
-    *) die "units c|cxx|cc1|cc1c" ;; esac
+    # ドライバ (xgcc・xg++・collect2) のうち cc1 と重ならない単位。C++ と C に分ける
+    drv) awk '$2 != "cxx" { next } $1 == "cc1" { in_cc1[$3] = 1 }
+              $1 ~ /^(xgcc|xg\+\+|Tcollect2)$/ { u[$3] = $4 }
+              END { for (o in u) if (!(o in in_cc1)) print o, u[o] }' "$ref/units.txt" | sort; return ;;
+    # 子の起動は，fork を使わない DJGPP の実装 (libc30 の process.h) にする
+    drvc) for u in pex-djgpp pex-common make-temp-file mkstemps regex strverscmp unlink-if-ordinary; do
+              echo "libiberty/$u.o libiberty/$u.c"; done; return ;;
+    *) die "units c|cxx|cc1|cc1plus|cc1c|drv|drvc" ;; esac
     {
     awk -v k="$k" '$1 ~ /^build\// && $2 == k { print $3, $4 }' "$ref/units.txt"
     if [ "$k" = cc ]; then
@@ -217,7 +254,7 @@ obj1() {
     [ -f "$f" ] || f="$work/gcc/$s"     # 生成した単位
     b="$work/obj/$(echo "${o%.o}" | tr / _)"
     lang="-x c -std=gnu89"; flag=
-    case "$k" in cxx | cc1) lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++' ;; esac
+    case "$k" in cxx | cc1 | cc1plus | drv) lang="-x c++ -std=gnu++98 -isystem $cxx"; flag='-x c++' ;; esac
     # 単位ごとの -D は，host で組んだ時の命令行から取る
     nr=$(awk -v o="$o" '$2 == o { print $4; exit }' "$ref/compiles.txt")
     set --
@@ -233,6 +270,8 @@ obj1() {
     gmp/mpn/*) set -- -DHAVE_CONFIG_H -D__GMP_WITHIN_GMP "-DOPERATION_$(basename "$s" .c)" ;;
     gmp/*) set -- -DHAVE_CONFIG_H -D__GMP_WITHIN_GMP ;;
     mpfr/*) eval "set -- $(makevar "$work/mpfr/src/Makefile" DEFS)" ;;  # config.h を持たない
+    # DJGPP の <fcntl.h> が持つ名前。stone のファイルに文字と 2 進の別は無い
+    libiberty/pex-djgpp.c) set -- -DHAVE_CONFIG_H -DO_BINARY=0 -DO_TEXT=0 ;;
     *) set -- -DHAVE_CONFIG_H "$@" ;;
     esac
     # long double の関数は cc1 からは呼ばれないが，要る関数と同じ単位に入っている。
@@ -277,14 +316,500 @@ objs() {
     ! awk -F'\t' '$2 != "ok" { bad = 1 } END { exit !bad }' "$work/objs-$1.txt"
 }
 
-# cc1 を結合する。先に objs cc1 と objs cc1c が要る
+# 実行形式 $1 (cc1・cc1plus・xgcc など) に結合する C++ の単位の .o
+prog_objs() {
+    cat "$work"/objs-cc1.txt "$work"/objs-cc1plus.txt "$work"/objs-drv.txt 2> /dev/null > "$work/objs-all.txt" || true
+    awk -v p="$1" 'FNR == NR { if ($1 == p && $2 == "cxx") u[$3] = 1; next } $1 in u' \
+        "$ref/units.txt" "$work/objs-all.txt" > "$work/objs-of-$1.txt"
+    oklist "$work/objs-of-$1.txt"
+}
+
+# cc1 か cc1plus ($1) を結合する。先に objs cc1・cc1c (cc1plus なら cc1plus も) が要る
 link_cc1() {
     mkdir -p "$work/bin"
     # shellcheck disable=SC2046
-    "$h/nld2" -T stage020/app30.lds -o "$work/bin/cc1" "$work/lib/libc30_posix_crt0_s.o" \
-        $(oklist "$work/objs-cc1.txt") "$work/cc1lib.a" "$work/lib/libc30.a" \
-        || die "結合できない: cc1"
-    echo "cc1: $(wc -c < "$work/bin/cc1") バイト"
+    "$h/nld2" -T stage020/app30.lds -o "$work/bin/$1" "$work/lib/libc30_posix_crt0_s.o" \
+        $(prog_objs "$1") "$work/cc1lib.a" "$work/lib/libc30.a" \
+        || die "結合できない: $1"
+    echo "$1: $(wc -c < "$work/bin/$1") バイト"
+}
+
+# xgcc・xg++・collect2 を結合する。先に objs cc1・cc1c・drv・drvc が要る
+link_driver() {
+    mkdir -p "$work/bin"
+    for p in xgcc xg++ Tcollect2; do
+        # shellcheck disable=SC2046
+        "$h/nld2" -T stage020/app30.lds -o "$work/bin/${p#T}" "$work/lib/libc30_posix_crt0_s.o" \
+            $(prog_objs "$p") $(oklist "$work/objs-drvc.txt") "$work/cc1lib.a" "$work/lib/libc30.a" \
+            || die "結合できない: $p"
+        echo "${p#T}: $(wc -c < "$work/bin/${p#T}") バイト"
+    done
+}
+
+# GCC のドライバを stone の OS で走らせる。C と C++ の試験を 1 つずつの命令で訳し，
+# 組み，結合して走らせ，.expect・host の g++ の出力と比べる。誤ったソースの診断と
+# 終了コードは host の xgcc と比べる。as と ld は nas2 と nld2 である
+driver() {
+    d="$work/driver"
+    rm -rf "$d"
+    mkdir -p "$d/root/tmp" "$d/root/inc" "$d/host"
+    cp "$work/bin/xgcc" "$work/bin/xg++" "$work/bin/collect2" "$d/root/"
+    cp "$work/bin/cc1.gcc" "$d/root/cc1"
+    cp "$work/bin/cc1plus.gcc" "$d/root/cc1plus"
+    sh tools/ncc20.sh app "$work/lib" "$d/as" stage020/nas2.c
+    sh tools/ncc20.sh app "$work/lib" "$d/ld" stage020/nld2.c
+    cp "$d/as" "$d/ld" "$work/lib/libc30.a" stage020/app30.lds tests/stage018/c/abi.s "$d/root/"
+    cp "$work/lib/libc30_posix_crt0_s.o" "$d/root/crt0.o"
+    cp -r "$libc" "$d/root/inc/c"
+    cp -r "$cxx" "$d/root/inc/cxx"
+    find "$d/root/inc" -name '*.license' -exec rm -f {} +
+    # 前置部と書庫を自分で渡す。既定の -lgcc -lc と crt0.o の探索は使わない
+    f='-B/ -march=rv32ima -mabi=ilp32 -O2 -w -nostdinc'
+    l='-nostdlib -T app30.lds crt0.o'
+    {
+        echo 'xgcc -dumpversion'
+        for t in tests/stage018/c/*.c tests/stage020/c/*.c; do
+            b=$(basename "$t" .c) x=
+            cp "$t" "$d/root/"
+            [ "$b" = abi ] && x=' abi.s'
+            echo "xgcc $f $l -o $b $b.c$x libc30.a"
+            echo "$b > $b.out"
+            echo "echo \"rc \$?\" >> $b.out"
+        done
+        # C++ は前処理もさせる。-c と結合を分ける
+        for t in tests/stage020/libc/class.cc tests/stage020/libc/tmpl.cc; do
+            b=$(basename "$t" .cc)
+            cp "$t" "$d/root/"
+            "$HOSTCXX" -std=gnu++98 -w -funsigned-char -fno-exceptions -fno-rtti -o "$d/$b" "$t" \
+                || die "ホストで組めない: $t"
+            (cd "$d" && "./$b" > "$b.want")
+            echo "xg++ $f -std=gnu++98 -fno-exceptions -fno-rtti -isystem inc/cxx -isystem inc/c -c $b.cc"
+            echo "xg++ $f $l -o $b $b.o libc30.a"
+            echo "$b > $b.out"
+        done
+    } > "$d/root/go.sh"
+    # 誤りの診断。host と同じ命令を走らせる
+    printf 'int f (void) { return x; }\n' > "$d/root/bad.c"
+    printf '#include "none.h"\n' > "$d/root/bad2.c"
+    printf 'struct s { int a; };\nint f (s *p) { return p->b; }\n' > "$d/root/bad3.cc"
+    cat > "$d/bad.sh" <<'EOF'
+xgcc -B@ -c bad.c
+echo "rc $?"
+xgcc -B@ -c bad2.c
+echo "rc $?"
+xg++ -B@ -c bad3.cc
+echo "rc $?"
+xgcc -B@ -c nothere.c
+echo "rc $?"
+xgcc -B@ -fno-such-option -c bad.c
+echo "rc $?"
+EOF
+    cp "$d/root"/bad*.c* "$d/host/"
+    (cd "$d/host" && sed "s|-B@|-B$ref/obj/gcc/|" ../bad.sh > bad.sh \
+        && PATH="$ref/obj/gcc:$PATH" sh bad.sh > ../host.console 2>&1)
+    sed 's|-B@|-B/|' "$d/bad.sh" >> "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=134217728 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    { echo 7.5.0; cat "$d/host.console"; } | diff -u - "$d/out.console" | head -20 > "$d/diff"
+    [ ! -s "$d/diff" ] || { echo "FAIL  driver: 診断か終了コードが違う"; cat "$d/diff"; rc=1; }
+    for t in tests/stage018/c/*.expect tests/stage020/c/*.expect "$d"/class.want "$d"/tmpl.want; do
+        b=$(basename "${t%.*}")
+        if cmp -s "$t" "$d/out/$b.out"; then n=$((n + 1)); else echo "FAIL  driver $b"; rc=1; fi
+    done
+    echo "driver: $n 個のプログラムを xgcc・xg++ で組んで走らせた"
+    return $rc
+}
+
+# libgcc の部品。「名前 ソース 選択肢」を出す。並びは GCC 7.5.0 の libgcc/Makefile.in の
+# lib2funcs・LIB2_DIVMOD_FUNCS・swfloatfuncs と，config/riscv の t-elf・t-softfp32 から
+# 取った。ほかに前置部 (crtbegin・crtend)。例外の表を読む部品 (unwind-*) と gcov は
+# 作らない
+libgcc_parts() {
+    v=${src#"$repo_root"/}/libgcc
+    for x in _negdi2 _lshrdi3 _ashldi3 _ashrdi3 _cmpdi2 _ucmpdi2 _clear_cache _trampoline __main \
+        _absvsi2 _absvdi2 _addvsi3 _addvdi3 _subvsi3 _subvdi3 _mulvsi3 _mulvdi3 _negvsi2 _negvdi2 \
+        _ctors _ffssi2 _ffsdi2 _clz _clzsi2 _clzdi2 _ctzsi2 _ctzdi2 _popcount_tab _popcountsi2 \
+        _popcountdi2 _paritysi2 _paritydi2 _powisf2 _powidf2 _powixf2 _powitf2 _mulhc3 _mulsc3 \
+        _muldc3 _mulxc3 _multc3 _divhc3 _divsc3 _divdc3 _divxc3 _divtc3 _bswapsi2 _bswapdi2 \
+        _clrsbsi2 _clrsbdi2 _fixunssfsi _fixunsdfsi _divdi3 _moddi3 _divmoddi4 _udivdi3 _umoddi3 \
+        _udivmoddi4 _udiv_w_sdiv; do
+        echo "$x $v/libgcc2.c -DL$x"
+    done
+    for x in $(cd "$src/libgcc/soft-fp" && ls ./*[sdt]f[23].c ./fix*si.c ./fix*di.c ./float*f.c); do
+        x=$(basename "$x" .c)
+        # 半精度・x87・128 bit の整数は RV32 に無い
+        case $x in *hf* | *xf* | *ti*) ;; *) echo "$x $v/soft-fp/$x.c" ;; esac
+    done
+    for x in save-restore muldi3 multi3 div; do echo "$x $v/config/riscv/$x.S"; done
+    echo "atomic $v/config/riscv/atomic.c"
+    f='-g0 -finhibit-size-directive -fno-inline -fno-exceptions -fno-zero-initialized-in-bss
+       -fno-toplevel-reorder -fno-tree-vectorize'
+    # shellcheck disable=SC2086
+    echo crtbegin "$v/crtstuff.c" -DCRT_BEGIN $f
+    # shellcheck disable=SC2086
+    echo crtend "$v/crtstuff.c" -DCRT_END $f
+}
+
+# libgcc の部品を訳す時の選択肢
+libgcc_flags() {
+    w=${work#"$repo_root"/} v=${src#"$repo_root"/} l=${libc#"$repo_root"/}
+    echo "-O2 -nostdinc -DIN_GCC -DCROSS_DIRECTORY_STRUCTURE -DIN_LIBGCC2 -fbuilding-libgcc" \
+        "-fno-stack-protector -Dinhibit_libc -I$w/libgcc/inc -I$w/gcc -I$v/libgcc" \
+        "-I$v/libgcc/soft-fp -I$v/libgcc/config/riscv -I$v/gcc -I$v/include -isystem $l"
+}
+
+# libgcc.a と crtbegin.o・crtend.o を，host の cc1 と nas2 で作る (tmp/gen20/libgcc)
+libgcc() {
+    d="$work/libgcc"
+    rm -rf "$d"
+    mkdir -p "$d/inc" "$d/o"
+    # libgcc の configure が作るもの。機種の sfp-machine.h への繋ぎと，空の見出し
+    cp "$src/libgcc/config/riscv/sfp-machine.h" "$d/inc/"
+    : > "$d/inc/auto-target.h"
+    : > "$d/inc/libgcc_tm.h"
+    libgcc_parts > "$d/parts"
+    while read -r n f x; do
+        case "$f" in *.S) e='-E -lang-asm' ;; *) e= ;; esac
+        # xgcc を通すと，その階層の include/ が先に読まれる。cc1 を直に呼ぶ
+        # shellcheck disable=SC2046,SC2086
+        "$ref/obj/gcc/cc1" -quiet $e -march=rv32imac $(libgcc_flags) $x -MD "$d/o/$n.d" -MT x \
+            "$f" -o "$d/o/$n.s" || die "host の cc1 が訳せない: $n"
+        "$h/nas2" -o "$d/o/$n.o" "$d/o/$n.s" || die "nas2 で組めない: $n"
+    done < "$d/parts"
+    mv "$d/o/crtbegin.o" "$d/o/crtend.o" "$d/"
+    "$h/nar1" rcs "$d/libgcc.a" "$d"/o/*.o
+    cat "$d"/o/*.d | sed 's/^x://; s/\\$//' | tr ' ' '\n' | grep . | sort -u > "$d/deps"
+    echo "libgcc: $(grep -c . "$d/parts") 個 (読んだファイル $(grep -c . "$d/deps") 個)"
+}
+
+# GCC を /usr/local に据え付けた形の根を $1 に作る。階層は GCC の既定 (make install) と
+# 同じにし，C の見出しは libc30，C++ の見出しは cxxrt1 のものを置く
+sysroot() {
+    t=riscv32-unknown-elf p="$1/usr/local"
+    g="$p/lib/gcc/$t/7.5.0" x="$p/libexec/gcc/$t/7.5.0"
+    mkdir -p "$p/bin" "$g" "$x" "$p/$t/bin" "$p/$t/lib" "$p/$t/include/c++" "$1/tmp"
+    cp "$work/bin/xgcc" "$p/bin/gcc"
+    cp "$work/bin/xg++" "$p/bin/g++"
+    cp "$work/bin/cc1.gcc" "$x/cc1"
+    cp "$work/bin/cc1plus.gcc" "$x/cc1plus"
+    cp "$work/bin/collect2" "$x/"
+    for q in nas2:as nld2:ld nar1:ar; do
+        f=stage020/${q%:*}.c
+        [ -f "$f" ] || f=stage018/${q%:*}.c
+        sh tools/ncc20.sh app "$work/lib" "$work/libgcc/${q%:*}" "$f"
+        cp "$work/libgcc/${q%:*}" "$p/$t/bin/${q#*:}"
+    done
+    cp "$p/$t/bin/ar" "$p/bin/ar"
+    cp "$work/libgcc/libgcc.a" "$work/libgcc/crtbegin.o" "$work/libgcc/crtend.o" "$g/"
+    cp "$work/lib/libc30_posix_crt0_s.o" "$p/$t/lib/crt0.o"
+    # libgcc と同じ関数を持つ部品は libc.a に入れない
+    rm -f "$p/$t/lib/libc.a"
+    find "$work/lib" -name 'libc30_*.o' ! -name '*crt0_s.o' ! -name '*_gccrt.o' ! -name '*_int64.o' \
+        | LC_ALL=C sort | xargs "$h/nar1" rcs "$p/$t/lib/libc.a"
+    "$h/nar1" rcs "$p/$t/lib/libm.a" "$work/lib/libc30_src_misc15.o"
+    "$h/nar1" rcs "$p/$t/lib/libstdc++.a" "$work"/lib/cxxrt1_*.o
+    cp -r "$libc"/* "$p/$t/include/"
+    cp -r "$cxx" "$p/$t/include/c++/7.5.0"
+    cp stage020/app30.lds "$p/$t/lib/stone.lds"
+    find "$1" -name '*.license' -exec rm -f {} +
+    # 既定のリンカ台本と書庫。ほかは GCC の既定のまま (gcc -dumpspecs)
+    cat > "$g/specs" <<'EOF'
+*link:
+-melf32lriscv %{shared} %{!T*:-T stone.lds%s}
+
+*lib:
+--start-group -lc --end-group
+
+EOF
+}
+
+# 据え付けた gcc と g++ を stone の OS で走らせる。選択肢は打つ時のままの短いものにする。
+# C++ の例外は扱わない (巻戻しの実行時を作らない。docs/stage017-gcc7.md 2 章)
+installed() {
+    d="$work/installed"
+    rm -rf "$d"
+    mkdir -p "$d/root"
+    sysroot "$d/root"
+    cp tests/stage018/c/abi.s "$d/root/"
+    {
+        for t in tests/stage018/c/*.c tests/stage020/c/*.c; do
+            b=$(basename "$t" .c) x=
+            cp "$t" "$d/root/"
+            [ "$b" = abi ] && x=' abi.s'
+            echo "/usr/local/bin/gcc -O2 -w -o $b $b.c$x"
+            echo "$b > $b.out"
+            echo "echo \"rc \$?\" >> $b.out"
+        done
+        for t in tests/stage020/libc/*.c tests/stage020/libc/*.cc; do
+            b=$(basename "${t%.*}")
+            cp "$t" "$d/root/"
+            mkdir -p "$d/h_$b"
+            c="$HOSTCC" m=-lm k=/usr/local/bin/gcc     # sh2 は PATH を見ない
+            case "$t" in *.cc) c="$HOSTCXX -std=gnu++98" k='/usr/local/bin/g++ -std=gnu++98 -fno-exceptions -fno-rtti' ;; esac
+            $c -w -funsigned-char -o "$d/$b.host" "$t" $m || die "ホストで組めない: $t"
+            (cd "$d/h_$b" && "../$b.host" arg > "../$b.want") || true
+            echo "$k -O2 -w -o $b ${t##*/}"
+            echo "mkdir r_$b"
+            echo "cd r_$b"
+            echo "../$b arg > ../$b.out"
+            echo 'cd ..'
+        done
+    } > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=134217728 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    for t in tests/stage018/c/*.expect tests/stage020/c/*.expect "$d"/*.want; do
+        b=$(basename "${t%.*}")
+        if cmp -s "$t" "$d/out/$b.out"; then n=$((n + 1)); else echo "FAIL  installed $b"; rc=1; fi
+    done
+    [ ! -s "$d/out.console" ] || { head -10 "$d/out.console"; rc=1; }
+    echo "installed: $n 個のプログラムを，据え付けた gcc と g++ で組んで走らせた"
+    return $rc
+}
+
+# 据え付けた gcc に，stone の OS の上で libgcc を元のソースから作らせ，.o を
+# host 版の道具のものと比べる
+libgcc_self() {
+    d="$work/libgccself"
+    rm -rf "$d"
+    mkdir -p "$d/root/o"
+    sysroot "$d/root"
+    while read -r f; do
+        case "$f" in /*) f=${f#"$repo_root"/} ;; esac
+        mkdir -p "$d/root/$(dirname "$f")"
+        cp "$f" "$d/root/$f"
+    done < "$work/libgcc/deps"
+    while read -r n f x; do
+        echo "/usr/local/bin/gcc $(libgcc_flags) $x -c $f -o o/$n.o"
+        echo "echo \"$n \$?\""
+    done < "$work/libgcc/parts" > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=134217728 OS18_MAXENT=4096 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    while read -r b f x; do
+        o="$work/libgcc/o/$b.o"
+        [ -f "$o" ] || o="$work/libgcc/$b.o"
+        if cmp -s "$o" "$d/out/o/$b.o"; then n=$((n + 1)); else echo "FAIL  libgcc $b"; rc=1; fi
+    done < "$work/libgcc/parts"
+    echo "libgcc: $n / $(grep -c . "$work/libgcc/parts") 個の .o が一致"
+    return $rc
+}
+
+# $1/root/bin に，stone のシェルと道具を置く
+stone_tools() {
+    d=$1
+    mkdir -p "$d/root/bin"
+    x="$d/root/bin"
+    sh tools/ncc20.sh app "$work/lib" "$d/sh" stage020/sh7.c stage017/re2.c
+    sh tools/ncc20.sh app "$work/lib" "$x/sed" stage020/sed5.c stage017/re2.c
+    sh tools/ncc20.sh app "$work/lib" "$x/awk" stage020/awk2.c stage017/re2.c stage017/awkfmt1.c
+    sh tools/ncc20.sh app "$work/lib" "$x/make" stage020/mk22.c
+    rm -f "$x"/*.[iso]
+    # configure が実行ファイルとして探すものと，install-sh が経路で呼ぶもの
+    for t in sh grep egrep fgrep ls cat rm cp mv mkdir expr true false; do cp "$d/sh" "$x/$t"; done
+}
+
+# 据え付けた gcc と stone のシェル・道具で，libiberty を configure と make で組む。
+# configure は機種の名前だけで fork を使う pex-unix を選ぶので，その 1 行だけを
+# pex-djgpp に書き換える (link-driver と同じ理由)。できた書庫と結合した試験 (tests/stage020/gcc/iberty.c) の出力を host と比べる
+autoconf() {
+    d="$work/autoconf"
+    rm -rf "$d"
+    mkdir -p "$d/root/bin" "$d/root/w/b" "$d/root/w/s/config" "$d/root/w/s/libiberty/testsuite"
+    sysroot "$d/root"
+    stone_tools "$d"
+    cp -r "$src/include" "$d/root/w/s/"
+    cp "$src/config.sub" "$src/config.guess" "$src/install-sh" "$src/missing" \
+        "$src/mkinstalldirs" "$d/root/w/s/"
+    find "$src/libiberty" -maxdepth 1 -type f -exec cp '{}' "$d/root/w/s/libiberty/" ';'
+    cp "$src/libiberty/testsuite/Makefile.in" "$d/root/w/s/libiberty/testsuite/"
+    cp tests/stage020/gcc/iberty.c "$d/root/w/"
+    cat > "$d/root/all.sh" <<'EOF'
+PATH=/usr/local/bin:/bin CONFIG_SHELL=/bin/sh
+export PATH CONFIG_SHELL
+cd /w/b
+t=riscv32-unknown-elf
+sed 's/pexecute=pex-unix/pexecute=pex-djgpp/' ../s/libiberty/configure > c.new
+mv c.new ../s/libiberty/configure
+/bin/sh ../s/libiberty/configure --srcdir=../s/libiberty --build=$t --host=$t \
+    CFLAGS='-O2 -DO_BINARY=0 -DO_TEXT=0' > conf.log 2>&1
+echo "configure $?"
+make > make.log 2>&1
+echo "make $?"
+gcc -w -DHAVE_CONFIG_H -I. -I../s/include -o t ../iberty.c libiberty.a
+echo "link $?"
+./t > t.out
+echo "run $?"
+EOF
+    echo '/bin/sh /all.sh' > "$d/root/boot"
+    hb=$(echo "$ref"/obj/build-*/libiberty)
+    "$HOSTCC" -w -DHAVE_CONFIG_H -I"$hb" -I"$src/include" -funsigned-char -o "$d/host" \
+        tests/stage020/gcc/iberty.c "$hb/libiberty.a" || die "ホストで組めない: iberty.c"
+    "$d/host" > "$d/want"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 OS18_MAXENT=4096 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    if [ "$(tr '\n' ' ' < "$d/out.console")" = 'configure 0 make 0 link 0 run 0 ' ] \
+        && cmp -s "$d/want" "$d/out/w/b/t.out"; then
+        echo "autoconf: configure の検査 $(grep -c '^checking' "$d/out/w/b/conf.log") 項目と make が通り，libiberty.a が host と同じ結果を出す"
+        return 0
+    fi
+    head -20 "$d/out.console"
+    tail -5 "$d/out/w/b/conf.log" "$d/out/w/b/make.log" 2> /dev/null
+    echo "FAIL  autoconf"
+    return 1
+}
+
+# gcc/ の configure を stone の OS の上で走らせ，auto-host.h を，host で stone の libc に
+# 合わせて作ったもの (config) と比べる。GMPINC は最上位の Makefile が渡すもので，
+# 無いと system.h を読む検査がすべて「無い」になる
+gcc_conf() {
+    d="$work/gccconf"
+    rm -rf "$d"
+    mkdir -p "$d/root/w/b" "$d/root/w/s" "$d/root/g"
+    sysroot "$d/root"
+    stone_tools "$d"
+    # 訳すものではなく configure と config.status が読むものなので，ほかの機種は要らない
+    (cd "$src" && find gcc -type f \( -name '*.[ch]' -o -name '*.in' -o -name '*.opt' -o -name '*.def' \
+        -o -name '*.awk' -o -name '*.md' -o -name 't-*' -o -name '*.sh' -o -name configure \
+        -o -name 'config.*' -o -name BASE-VER -o -name DEV-PHASE -o -name DATESTAMP \) \
+        ! -path '*/testsuite/*' ! -path '*/ada/*' ! -path '*/po/*' \
+        \( ! -path 'gcc/config/*/*' -o -path 'gcc/config/riscv/*' \) -print) > "$d/files"
+    while read -r f; do
+        mkdir -p "$d/root/w/s/$(dirname "$f")"
+        cp "$src/$f" "$d/root/w/s/$f"
+    done < "$d/files"
+    for f in config.sub config.guess depcomp install-sh missing mkinstalldirs move-if-change include; do
+        cp -r "$src/$f" "$d/root/w/s/"
+    done
+    cp "$work/gmp/gmp.h" "$ext/mpfr/src/mpfr.h" "$ext/mpc/src/mpc.h" "$d/root/g/"
+    cat > "$d/root/all.sh" <<'EOF'
+PATH=/usr/local/bin:/bin CONFIG_SHELL=/bin/sh GMPINC=-I/g
+gcc_cv_func_mmap_file=no gcc_cv_func_mmap_anon=no gcc_cv_func_mmap_dev_zero=no
+export PATH CONFIG_SHELL GMPINC gcc_cv_func_mmap_file gcc_cv_func_mmap_anon gcc_cv_func_mmap_dev_zero
+cd /w/b
+t=riscv32-unknown-elf
+/bin/sh ../s/gcc/configure --srcdir=../s/gcc --build=$t --host=$t --target=$t --enable-languages=c,c++ \
+    --disable-plugin --disable-nls --disable-shared CFLAGS='-O0 -w' \
+    CXXFLAGS='-O0 -w -fpermissive -fno-exceptions -fno-rtti' > conf.log 2>&1
+echo "configure $?"
+EOF
+    echo '/bin/sh /all.sh' > "$d/root/boot"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=8192 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    grep '^#define' "$work/gcc/auto-host.h" | LC_ALL=C sort > "$d/want"
+    grep '^#define' "$d/out/w/b/auto-host.h" 2> /dev/null | LC_ALL=C sort > "$d/got"
+    if [ "$(cat "$d/out.console")" = 'configure 0' ] && [ -s "$d/want" ] && cmp -s "$d/want" "$d/got"; then
+        echo "gcc-conf: 検査 $(grep -c '^checking' "$d/out/w/b/conf.log") 項目が通り，auto-host.h の定義 $(grep -c . "$d/got") 行が基準と一致する"
+        return 0
+    fi
+    diff "$d/want" "$d/got" | head -20
+    tail -3 "$d/out/w/b/conf.log"
+    echo "FAIL  gcc-conf"
+    return 1
+}
+
+# 単位の表 $1 (cc1・cc1c) を，前処理した大きさの合計が self_max を超えないように
+# 束に分ける。束の名前と単位の部品の名前を並べて出す
+self_batches() {
+    awk -F'\t' '$2 == "ok" { print $1 }' "$work/objs-$1.txt" | tr / _ | sed 's|\.o$||' \
+        | while read -r b; do echo "$b $(wc -c < "$work/obj/$b.i")"; done \
+        | awk -v k="$1" -v max="$self_max" '
+            n == 0 || sum + $2 > max { n++; sum = 0 }
+            { sum += $2; printf "%s-%03d %s\n", k, n, $1 }'
+}
+
+# 束 $1 の単位を，stone の OS の上の ncc2 と nas2 で訳す。host 版の道具の .o と
+# 同じなら，その束の印を置く (止まっても，印のある束は飛ばして続きから始められる)
+self_batch() {
+    d="$work/self/$1"
+    rm -rf "$d"
+    mkdir -p "$d/root"
+    cp "$work/self/bin/ncc2" "$work/self/bin/nas2" "$d/root/"
+    flag=
+    case "$1" in cc1-*) flag='-x c++ ' ;; esac
+    awk -v b="$1" '$1 == b { print $2 }' "$work/self/batches.txt" > "$d/list"
+    while read -r b; do
+        f=$flag
+        case "$b" in gmp_* | mpfr_* | mpc_*) f=-mlong-double-64\  ;; esac
+        cp "$work/obj/$b.i" "$d/root/"
+        echo "ncc2 $f-o t.s $b.i"
+        echo "echo \"ncc2 $b \$?\""
+        echo "nas2 -o $b.o t.s"
+        echo "echo \"nas2 $b \$?\""
+    done < "$d/list" > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 \
+        sh tools/os18.sh run "$d/root" "$d/out" || return 1
+    bad=0
+    while read -r b; do
+        cmp -s "$d/out/$b.o" "$work/obj/$b.o" || { echo "FAIL  $b"; bad=1; }
+    done < "$d/list"
+    [ "$bad" = 0 ] || return 1
+    rm -rf "$d/root" "$d/out"
+    : > "$work/self/$1.ok"
+    echo "ok    $1 ($(grep -c . "$d/list") 単位)"
+}
+
+# cc1 の単位すべてを stone の OS の上で訳し，host 版の道具の .o と比べる
+self() {
+    mkdir -p "$work/self/bin"
+    for p in ncc2 nas2 nld2 nar1; do
+        s=stage020/$p.c
+        [ -f "$s" ] || s=stage018/$p.c
+        sh tools/ncc20.sh app "$work/lib" "$work/self/bin/$p.new" "$s"
+        if ! cmp -s "$work/self/bin/$p.new" "$work/self/bin/$p"; then
+            mv "$work/self/bin/$p.new" "$work/self/bin/$p"
+            rm -f "$work"/self/*.ok     # 道具が変われば，前の結果は使えない
+        fi
+    done
+    { self_batches cc1; self_batches cc1c; } > "$work/self/batches.new"
+    # 入力が変わっても前の結果は使えない
+    awk '{ print $2 }' "$work/self/batches.new" | while read -r b; do
+        cksum < "$work/obj/$b.i"; done > "$work/self/sum.new"
+    if ! cmp -s "$work/self/batches.new" "$work/self/batches.txt" \
+        || ! cmp -s "$work/self/sum.new" "$work/self/sum.txt"; then
+        rm -f "$work"/self/*.ok
+        mv "$work/self/batches.new" "$work/self/batches.txt"
+        mv "$work/self/sum.new" "$work/self/sum.txt"
+    fi
+    awk '{ print $1 }' "$work/self/batches.txt" | sort -u | while read -r b; do
+        [ -e "$work/self/$b.ok" ] || echo "$b"
+    done | xargs -P "$run_jobs" -n 1 sh tools/gen20.sh self-batch || true
+    n=$(awk '{ print $1 }' "$work/self/batches.txt" | sort -u | grep -c .)
+    ok=$(find "$work/self" -maxdepth 1 -name '*.ok' | grep -c .) || true
+    echo "self: $(grep -c . "$work/self/batches.txt") 単位を $n 束に分け，$ok 束が一致"
+    [ "$n" -gt 0 ] && [ "$ok" = "$n" ]
+}
+
+# cc1 を stone の OS の上の nar1 と nld2 で結合し，host 版の道具の cc1 と比べる
+self_link() {
+    d="$work/self/link"
+    rm -rf "$d"
+    mkdir -p "$d/root/o" "$d/root/l"
+    cp "$work/self/bin/nld2" "$work/self/bin/nar1" "$work/lib/libc30.a" stage020/app30.lds "$d/root/"
+    cp "$work/lib/libc30_posix_crt0_s.o" "$d/root/crt0.o"
+    # sh2 の引数の数には限りがあるので，C++ の単位も書庫に入れ，丸ごと結合する。
+    # 書庫へは何度かに分けて足す。単位の順は host 版と同じにする
+    n=0
+    for f in $(oklist "$work/objs-cc1.txt"); do
+        n=$((n + 1))
+        cp "$f" "$d/root/o/$n"
+    done
+    for f in $(oklist "$work/objs-cc1c.txt"); do cp "$f" "$d/root/l/"; done
+    {
+        (cd "$d/root" && for f in $(oklist "$work/objs-cc1c.txt"); do echo "l/${f##*/}"; done) \
+            | xargs -n 50 echo nar1 rcs cc1lib.a
+        (i=0; while [ $i -lt $n ]; do i=$((i + 1)); echo "o/$i"; done) \
+            | xargs -n 50 echo nar1 rcs cc1obj.a
+        echo "echo \"nar1 \$?\""
+        echo 'nld2 -T app30.lds -o cc1 crt0.o --whole-archive cc1obj.a --no-whole-archive cc1lib.a libc30.a'
+        echo "echo \"nld2 \$?\""
+    } > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=402653184 OS18_MAXENT=4096 \
+        sh tools/os18.sh run "$d/root" "$d/out"
+    cmp -s "$d/out/cc1" "$work/bin/cc1" || { head -5 "$d/out.console"; echo "FAIL  self-link: cc1"; return 1; }
+    rm -rf "$d/root" "$d/out/o" "$d/out/l"
+    echo "ok    self-link: cc1 ($(wc -c < "$work/bin/cc1") バイト)"
 }
 
 # .word の値を 32 bit の符号なしに揃える。GCC は浮動小数点の定数を host の long の
@@ -294,35 +819,308 @@ norm_word() {
          { print }' "$1"
 }
 
-# cc1 を stone の OS で走らせ，出した .s を host の g++ で組んだ同じ cc1 のものと
-# 比べる。$1 は選択肢 (空白で区切る)，残りは C のソース (既定は C の試験すべて)。
-# 端末に出る診断も比べる
+# $1 (cc1 か cc1plus) を stone の OS で走らせ，出した .s を host の g++ で組んだ同じ
+# 版のものと比べる。$2 は選択肢 (空白で区切る)，残りはソース (既定は C か C++ の
+# 試験すべて)。端末に出る診断も比べる。C++ の入力は host の cpp で前処理しておく
 cc1_same() {
-    opt=$1
-    shift
-    [ $# -gt 0 ] || set -- tests/stage018/c/*.c tests/stage020/c/*.c
-    d="$work/cc1run/$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
+    p=$1 opt=$2
+    shift 2
+    if [ $# -eq 0 ]; then
+        case "$p" in
+        cc1 | cc1.gcc) set -- tests/stage018/c/*.c tests/stage020/c/*.c ;;
+        *) set -- tests/stage020/cxx/*.cc tests/stage020/libc/*.cc ;;
+        esac
+    fi
+    d="$work/cc1run/$p$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
     rm -rf "$d"
     mkdir -p "$d/root" "$d/host"
-    cp "$work/bin/cc1" "$d/root/"
+    cp "$work/bin/$p" "$d/root/${p%.gcc}"
     for t in "$@"; do
-        n=$(basename "$t")
-        cp "$t" "$d/root/$n"
-        cp "$t" "$d/host/$n"
-        echo "cc1 -quiet $opt $n -o ${n%.*}.s"
+        n=$(basename "$t") f=
+        case "$n" in
+        *.cc)
+            n=${n%.cc}.ii f='-fpreprocessed -std=gnu++98 '
+            "$HOSTCC" -E -x c++ -std=gnu++98 -undef -nostdinc -include stage020/predef-ncc2.h \
+                -isystem "$cxx" -isystem "$libc" -o "$d/root/$n" "$t" || die "前処理できない: $t" ;;
+        *.ii) f='-fpreprocessed -std=gnu++98 '; cp "$t" "$d/root/$n" ;;
+        *) cp "$t" "$d/root/$n" ;;
+        esac
+        cp "$d/root/$n" "$d/host/$n"
+        echo "${p%.gcc} -quiet $opt $f$n -o ${n%.*}.s"
         echo "echo \"rc $n \$?\""
     done > "$d/root/go.sh"
     (cd "$d/host" && PATH="$ref/obj/gcc:$PATH" sh ../root/go.sh > ../host.console 2>&1)
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0
-    cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  cc1 $opt: 終了コードか診断が違う"; rc=1; }
+    cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $p $opt: 終了コードか診断が違う"; rc=1; }
     n=0
     for f in "$d"/host/*.s; do
         norm_word "$d/out/${f##*/}" > "$d/norm.s" 2> /dev/null || true
-        if norm_word "$f" | cmp -s - "$d/norm.s"; then n=$((n + 1)); else echo "FAIL  cc1 $opt ${f##*/}"; rc=1; fi
+        if norm_word "$f" | cmp -s - "$d/norm.s"; then n=$((n + 1)); else echo "FAIL  $p $opt ${f##*/}"; rc=1; fi
     done
     [ "$n" -gt 0 ] || rc=1
-    echo "cc1 $opt: $n / $# 個の .s が一致"
+    echo "$p $opt: $n / $# 個の .s が一致"
+    return $rc
+}
+
+lib_flags=-fno-tree-loop-distribute-patterns
+
+# host の cc1 で $1 を訳し，nas2 で $2 (.o) にする。残りは cc1 の選択肢。cc1 が
+# stone の OS の上でも同じ .s を出すことは，C の試験について gen20.sh cc1 で見る。繰返しを memset などの呼出しに直させない (libc 自身を訳すため)
+gcc_obj() {
+    "$HOSTCC" -E -std=gnu89 -undef -nostdinc -include stage020/predef-ncc2.h -Istage020 \
+        -isystem "$libc" -o "${2%.o}.i" "$1" || return 1
+    in=$1 o=$2
+    shift 2
+    # shellcheck disable=SC2086
+    "$ref/obj/gcc/cc1" -quiet -march=rv32ima -w $lib_flags "$@" \
+        -fpreprocessed "${o%.o}.i" -o "${o%.o}.s" || die "GCC で訳せない: $in"
+    "$h/nas2" -o "$o" "${o%.o}.s" || die "nas2 で組めない: $in"
+}
+
+# GCC の出力を組み立てて stone の OS で走らせる。$1 は cc1 の選択肢。libc30・C の
+# 試験・ncc2 を訳し，試験は .expect と，ncc2 はその出す .s を元の ncc2 と比べる
+gcc_run() {
+    opt=$1
+    d="$work/gccrun/$(printf '%s' "$opt" | tr -c 'A-Za-z0-9' _)"
+    rm -rf "$d"
+    mkdir -p "$d/lib" "$d/root"
+    for f in stage020/libsf1.c stage020/cxxrt1/rt.c stage020/libc30/src/*.c stage020/libc30/posix/*.c; do
+        case "$f" in */src/morecore.c) continue ;; esac     # posix/morecore.c を使う
+        # shellcheck disable=SC2086
+        gcc_obj "$f" "$d/lib/$(echo "${f#stage020/}" | tr / _ | sed 's/\.c$/.o/')" $opt -ffreestanding
+    done
+    for f in stage020/libc30/src/*.s stage020/libc30/posix/*.s; do
+        "$h/nas2" -o "$d/lib/$(basename "$f" .s)_s.o" "$f"
+    done
+    "$h/nar1" rcs "$d/libc.a" "$d"/lib/*.o
+    "$h/nas2" -o "$d/abi_s.o" tests/stage018/c/abi.s
+    for f in tests/stage018/c/*.c tests/stage020/c/*.c stage020/ncc2.c; do
+        b=$(basename "$f" .c)
+        [ "$opt" = -O0 ] && [ "$b" = dce ] && continue
+        # shellcheck disable=SC2086
+        gcc_obj "$f" "$d/$b.o" $opt
+        x=
+        [ "$b" = abi ] && x="$d/abi_s.o"
+        # shellcheck disable=SC2086
+        "$h/nld2" -T stage020/app30.lds -o "$d/root/$b" "$d/lib/crt0_s.o" "$d/$b.o" $x "$d/libc.a" \
+            || die "結合できない: $b"
+        [ "$b" = ncc2 ] || printf '%s > %s.out\necho "rc $?" >> %s.out\n' "$b" "$b" "$b"
+    done > "$d/root/go.sh"
+    # C と C++ の単位を 1 つずつ
+    cp "$d/ncc2.i" "$d/root/c.i"
+    cp "$work/obj/gcc_recog.i" "$d/root/cc.i"
+    printf 'ncc2 -o c.s c.i\nncc2 -x c++ -o cc.s cc.i\n' >> "$d/root/go.sh"
+    "$h/ncc2" -o "$d/c.s" "$d/root/c.i"
+    "$h/ncc2" -x c++ -o "$d/cc.s" "$d/root/cc.i"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    for f in tests/stage018/c/*.expect tests/stage020/c/*.expect; do
+        b=$(basename "$f" .expect)
+        # dce は最適化で消える参照を試すので -O0 では組めない
+        [ "$opt" = -O0 ] && [ "$b" = dce ] && continue
+        # 64 bit の値を 65 桁ずらす行は，C の決めない動作なので比べない
+        grep -v '^shift 65 ' "$f" > "$d/want"
+        grep -v '^shift 65 ' "$d/out/$b.out" > "$d/got"
+        if cmp -s "$d/want" "$d/got"; then n=$((n + 1)); else echo "FAIL  gcc $opt $b"; rc=1; fi
+    done
+    for f in c cc; do
+        cmp -s "$d/$f.s" "$d/out/$f.s" || { echo "FAIL  gcc $opt ncc2 ($f)"; rc=1; }
+    done
+    echo "gcc $opt: 試験 $n 個，ncc2 は $(wc -c < "$d/root/ncc2") バイト"
+    return $rc
+}
+
+# GCC の単位 (cxx と cc) と libc30 (lib) を GCC 自身で訳す時の選択肢
+gcc_flags() {
+    case "$1" in
+    cxx) f='-std=gnu++98 -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fpermissive' ;;
+    cc) f='-std=gnu99 -fgnu89-inline' ;;
+    lib) echo "-quiet -march=rv32ima -w $lib_flags -O2 -ffreestanding -fpreprocessed"; return ;;
+    esac
+    echo "-quiet -march=rv32ima -O2 -w -fno-common $f -fpreprocessed"
+}
+
+# 前処理済みの単位 $2 ($1 は cxx か cc) を host の cc1plus か cc1 の -O2 で訳し，
+# nas2 で .o にする。「単位 状態」を出す
+gccobj1() {
+    b="$work/gccobj/$2" i="$work/obj/$2.i" st=ok p=cc1
+    [ "$1" = cc ] || p=cc1plus
+    # 入力と道具より新しい .o があれば使う (止まっても続きから始められる)
+    if [ "$b.o" -nt "$i" ] && [ "$b.o" -nt "$h/nas2" ] && [ "$b.o" -nt "$ref/obj/gcc/$p" ]; then
+        echo "$2 ok"
+        return
+    fi
+    # GCC 7 の RISC-V には -mlong-double-64 が無い。libc30 は long double を double と
+    # 同じ型とするので，GMP・MPFR・MPC の単位は型の名前を書き換えて訳す
+    case "$2" in
+    gmp_* | mpfr_* | mpc_*)
+        sed 's/long  *double/double/g' "$i" > "$b.i"
+        i="$b.i" ;;
+    esac
+    # shellcheck disable=SC2046
+    "$ref/obj/gcc/$p" $(gcc_flags "$1") "$i" -o "$b.s" 2> "$b.err" || st=$p
+    [ "$st" != ok ] || { "$h/nas2" -o "$b.new" "$b.s" 2> "$b.err" && mv "$b.new" "$b.o"; } || st=nas2
+    echo "$2 $st"
+}
+
+# cc1 と cc1plus を GCC 7.5.0 自身の -O2 で訳し，stone の OS の実行形式にする
+# (tmp/gen20/bin/cc1.gcc，cc1plus.gcc)。先に objs cc1・cc1plus・cc1c が要る
+boot() {
+    mkdir -p "$work/gccobj"
+    {
+        cat "$work/objs-cc1.txt" "$work/objs-cc1plus.txt" | awk -F'\t' '{ print "cxx", $1 }'
+        awk -F'\t' '{ print "cc", $1 }' "$work/objs-cc1c.txt"
+    } | sed 's|\.o$||; s|/|_|g' | xargs -P "$jobs" -n 2 sh tools/gen20.sh gccobj1 \
+        | LC_ALL=C sort > "$work/objs-gcc.txt"
+    if grep -v ' ok$' "$work/objs-gcc.txt"; then die "GCC で組めない単位がある"; fi
+    boot_link
+}
+
+# boot の後半: libc30 を訳し，結合する
+boot_link() {
+    mkdir -p "$work/gccobj/lib"
+    for f in stage020/libsf1.c stage020/cxxrt1/rt.c stage020/libc30/src/*.c stage020/libc30/posix/*.c; do
+        case "$f" in */src/morecore.c) continue ;; esac
+        gcc_obj "$f" "$work/gccobj/lib/$(echo "${f#stage020/}" | tr / _ | sed 's/\.c$/.o/')" -O2 -ffreestanding
+    done
+    for f in stage020/libc30/src/*.s stage020/libc30/posix/*.s; do
+        "$h/nas2" -o "$work/gccobj/lib/$(basename "$f" .s)_s.o" "$f"
+    done
+    rm -f "$work/gccobj/libc.a" "$work/gccobj/cc1lib.a"
+    "$h/nar1" rcs "$work/gccobj/libc.a" "$work"/gccobj/lib/*.o
+    # shellcheck disable=SC2046
+    "$h/nar1" rcs "$work/gccobj/cc1lib.a" $(oklist "$work/objs-cc1c.txt" | sed "s|$work/obj/|$work/gccobj/|")
+    for p in cc1 cc1plus; do
+        # shellcheck disable=SC2046
+        "$h/nld2" -T stage020/app30.lds -o "$work/bin/$p.gcc" "$work/gccobj/lib/crt0_s.o" \
+            $(prog_objs $p | sed "s|$work/obj/|$work/gccobj/|") "$work/gccobj/cc1lib.a" \
+            "$work/gccobj/libc.a" || die "結合できない: $p.gcc"
+        echo "$p.gcc: $(wc -c < "$work/bin/$p.gcc") バイト"
+    done
+}
+
+# 束 $1 の単位を，stone の OS の上の cc1plus.gcc か cc1.gcc と nas2 で訳し，boot が
+# 作った .o と比べる。同じなら印を置く
+stage3_batch() {
+    d="$work/stage3/$1" k=${1%-*} p=cc1
+    [ "$k" != cxx ] || p=cc1plus
+    rm -rf "$d"
+    mkdir -p "$d/root"
+    cp "$work/stage3/bin/$p" "$work/stage3/bin/nas2" "$d/root/"
+    awk -v b="$1" '$1 == b { print $2, $3 }' "$work/stage3/batches.txt" > "$d/list"
+    while read -r b i; do
+        cp "$i" "$d/root/${b##*/}.i"
+        echo "$p $(gcc_flags "$k") ${b##*/}.i -o t.s"
+        echo "echo \"$p $b \$?\""
+        echo "nas2 -o ${b##*/}.o t.s"
+        echo "echo \"nas2 $b \$?\""
+    done < "$d/list" > "$d/root/go.sh"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_IMGSIZE=268435456 \
+        sh tools/os18.sh run "$d/root" "$d/out" || return 1
+    bad=0
+    while read -r b i; do
+        cmp -s "$d/out/${b##*/}.o" "$work/gccobj/$b.o" || { echo "FAIL  $b"; bad=1; }
+    done < "$d/list"
+    [ "$bad" = 0 ] || return 1
+    rm -rf "$d/root" "$d/out"
+    : > "$work/stage3/$1.ok"
+    echo "ok    $1 ($(grep -c . "$d/list") 単位)"
+}
+
+# GCC の自己訳。boot が作った cc1 と cc1plus を stone の OS の上で走らせて，自分自身の
+# 単位と libc30 をすべて訳す。.o がすべて同じなら，結合した結果も同じになる
+stage3() {
+    s="$work/stage3"
+    mkdir -p "$s/bin"
+    sh tools/ncc20.sh app "$work/lib" "$s/bin/nas2.new" stage020/nas2.c
+    cp "$work/bin/cc1.gcc" "$s/bin/cc1.new"
+    cp "$work/bin/cc1plus.gcc" "$s/bin/cc1plus.new"
+    for p in cc1 cc1plus nas2; do
+        if ! cmp -s "$s/bin/$p.new" "$s/bin/$p"; then
+            mv "$s/bin/$p.new" "$s/bin/$p"
+            rm -f "$s"/*.ok             # 道具が変われば，前の結果は使えない
+        fi
+    done
+    {
+        cat "$work/objs-cc1.txt" "$work/objs-cc1plus.txt" | awk -F'\t' '{ print "cxx", $1 }'
+        awk -F'\t' '{ print "cc", $1 }' "$work/objs-cc1c.txt"
+        (cd "$work/gccobj" && for f in lib/*.i; do echo "lib ${f%.i}.o"; done)
+    } | while read -r k o; do
+        case "$k" in
+        lib) b=${o%.o} i="$work/gccobj/$b.i" ;;
+        *) b=$(echo "${o%.o}" | tr / _) i="$work/obj/$b.i"
+           case "$b" in gmp_* | mpfr_* | mpc_*) i="$work/gccobj/$b.i" ;; esac ;;
+        esac
+        echo "$k $b $i $(wc -c < "$i")"
+    done | awk -v max="$stage3_max" '
+        $1 != k || sum + $4 > max || cnt >= 40 { if ($1 != k) n = 0; k = $1; n++; sum = cnt = 0 }
+        { sum += $4; cnt++; printf "%s-%03d %s %s\n", k, n, $2, $3 }' > "$s/batches.new"
+    awk '{ print $3 }' "$s/batches.new" | while read -r i; do cksum < "$i"; done > "$s/sum.new"
+    if ! cmp -s "$s/batches.new" "$s/batches.txt" || ! cmp -s "$s/sum.new" "$s/sum.txt"; then
+        rm -f "$s"/*.ok
+        mv "$s/batches.new" "$s/batches.txt"
+        mv "$s/sum.new" "$s/sum.txt"
+    fi
+    awk '{ print $1 }' "$s/batches.txt" | sort -u | while read -r b; do
+        [ -e "$s/$b.ok" ] || echo "$b"
+    done | xargs -P "$run_jobs" -n 1 sh tools/gen20.sh stage3-batch || true
+    n=$(awk '{ print $1 }' "$s/batches.txt" | sort -u | grep -c .)
+    ok=$(find "$s" -maxdepth 1 -name '*.ok' | grep -c .) || true
+    echo "stage3: $(grep -c . "$s/batches.txt") 単位を $n 束に分け，$ok 束が一致"
+    [ "$n" -gt 0 ] && [ "$ok" = "$n" ]
+}
+
+# C++ の単位 $1 (ソースの経路) を前処理から訳す cc1plus の命令行 (出力は除く)。経路は
+# リポジトリからの相対にする。host と stone の OS で同じ階層に置き，__FILE__ を
+# 使う診断の文字列も同じにするためである
+src_cmd() {
+    w=${work#"$repo_root"/} x=${ext#"$repo_root"/} v=${src#"$repo_root"/}
+    c=${cxx#"$repo_root"/} l=${libc#"$repo_root"/}
+    case "$1" in
+    */libcpp/*) inc="-I$w/libcpp -I$v/libcpp -I$v/include -I$v/libcpp/include" ;;
+    *) inc="-DIN_GCC -DCROSS_DIRECTORY_STRUCTURE -I$w/gcc -I$v/gcc -I$v/include
+        -I$v/libcpp/include -I$w/gmp -I$x/mpfr/src -I$x/mpc/src
+        -I$v/libdecnumber -I$v/libdecnumber/dpd -I$w/libdecnumber
+        -I$v/libbacktrace -I$w/libbacktrace -I$v/zlib" ;;
+    esac
+    # shellcheck disable=SC2086
+    echo "cc1plus -quiet -march=rv32ima -O2 -w -fno-common -std=gnu++98 -fno-exceptions -fno-rtti" \
+        "-fno-asynchronous-unwind-tables -fpermissive -nostdinc -DHAVE_CONFIG_H" \
+        $inc "-isystem $c -isystem $l $1"
+}
+
+# GCC で訳した cc1plus ($work/bin/cc1plus.gcc) に，stone の OS の上で前処理もさせる。
+# 引数は GCC のソース (docs/external/gcc7 からの相対)。読む見出しは host の cc1plus の
+# -MD で調べて同じ階層に置く。.s を host の cc1plus のものとバイト単位で比べる
+src_same() {
+    [ $# -gt 0 ] || set -- gcc/vec.c gcc/cfg.c gcc/recog.c gcc/cp/lex.c libcpp/lex.c libcpp/macro.c
+    d="$work/srcrun"
+    rm -rf "$d"
+    mkdir -p "$d/root" "$d/host"
+    cp "$work/bin/cc1plus.gcc" "$d/root/cc1plus"
+    : > "$d/deps"
+    for u in "$@"; do
+        b=$(echo "${u%.c}" | tr / _)
+        f="${src#"$repo_root"/}/$u"
+        # shellcheck disable=SC2046
+        PATH="$ref/obj/gcc:$PATH" $(src_cmd "$f") -MD "$d/$b.d" -o "$d/host/$b.s" \
+            || die "host の cc1plus が訳せない: $u"
+        sed 's/^[^ ]*://; s/\\$//' "$d/$b.d" | tr ' ' '\n' | grep . >> "$d/deps"
+        echo "$(src_cmd "$f") -o $b.s"
+        echo "echo \"rc $b \$?\""
+    done > "$d/root/go.sh"
+    sort -u "$d/deps" | while read -r f; do
+        mkdir -p "$d/root/$(dirname "$f")"
+        cp "$f" "$d/root/$f"
+    done
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} OS18_MAXENT=4096 sh tools/os18.sh run "$d/root" "$d/out"
+    rc=0 n=0
+    for f in "$d"/host/*.s; do
+        if cmp -s "$f" "$d/out/${f##*/}"; then n=$((n + 1)); else echo "FAIL  src ${f##*/}"; rc=1; fi
+    done
+    [ $rc = 0 ] || tail -5 "$d/out.console"
+    echo "src: $n / $# 個の .s が一致 (読んだファイル $(sort -u "$d/deps" | grep -c .) 個)"
     return $rc
 }
 
@@ -465,7 +1263,7 @@ run() {
     # 名前だけで呼ぶ (argv[0] を出力に書く生成器がある)
     hb=$(host_bin "$g")
     (cd "$d/host" && PATH="$hb:$PATH" sh ../root/go.sh > ../host.console 2>&1)
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     rc=0
     cmp -s "$d/host.console" "$d/out.console" || { echo "FAIL  $g: 終了コードか端末の出力が違う"; rc=1; }
     if runs "$g" | grep -q '^- '; then
@@ -504,7 +1302,7 @@ iberty() {
     "$h/nld2" -T stage020/app30.lds -o "$d/root/t" "$work/lib/libc30_posix_crt0_s.o" "$d/t.o" \
         "$work/libiberty.a" "$work/lib/libc30.a"
     echo t > "$d/root/boot"
-    OS18_KERNEL=${OS18_KERNEL:-kernel32.bin} sh tools/os18.sh run "$d/root" "$d/out"
+    OS18_KERNEL=${OS18_KERNEL:-kernel33.bin} sh tools/os18.sh run "$d/root" "$d/out"
     diff -u "$d/host.out" "$d/out.console" && echo "ok    iberty"
 }
 
@@ -517,8 +1315,26 @@ obj1) obj1 "$@" ;;
 objs) objs "$1" ;;
 iberty) iberty ;;
 link) link "$1" ;;
-link-cc1) link_cc1 ;;
-cc1) cc1_same "$@" ;;
+link-cc1) link_cc1 cc1 ;;
+link-cc1plus) link_cc1 cc1plus ;;
+link-driver) link_driver ;;
+driver) driver ;;
+libgcc) libgcc ;;
+libgcc-self) libgcc_self ;;
+installed) installed ;;
+autoconf) autoconf ;;
+gcc-conf) gcc_conf ;;
+self) self ;;
+self-batch) self_batch "$1" ;;
+self-link) self_link ;;
+cc1 | cc1plus | cc1.gcc | cc1plus.gcc) cc1_same "$cmd" "$@" ;;
+gcc-run) gcc_run "$1" ;;
+gccobj1) gccobj1 "$@" ;;
+boot) boot ;;
+boot-link) boot_link ;;
+stage3) stage3 ;;
+src) src_same "$@" ;;
+stage3-batch) stage3_batch "$1" ;;
 run)
     # all は 28 個すべて。生成器ごとに作業の directory が別なので並べて走らせる
     # shellcheck disable=SC2086
@@ -538,5 +1354,5 @@ run1)
     rm -f "$work/run/$1.ok"
     if run "$1" > "$work/run/$1.log" 2>&1; then : > "$work/run/$1.ok"; else exit 1; fi
     ;;
-*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1c> | objs <c|cxx|cc1|cc1c> | link <build/genX> | link-cc1 | cc1 <opt> [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
+*) echo "usage: gen20.sh {config | units <c|cxx|cc1|cc1plus|cc1c> | objs <c|cxx|cc1|cc1plus|cc1c> | link <build/genX> | link-cc1 | link-cc1plus | link-driver | driver | libgcc | libgcc-self | installed | autoconf | gcc-conf | self | self-link | cc1 <opt> [<file.c>...] | cc1plus <opt> [<file.cc>...] | gcc-run <opt> | boot | stage3 | src [<file.c>...] | run all|<genX>... | iberty}" >&2; exit 2 ;;
 esac

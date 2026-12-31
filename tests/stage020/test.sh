@@ -5,7 +5,7 @@
 #
 #   1. sf1.h と sfdec1.h がホストの FPU・strtod とビット単位で一致すること
 #   2. stone で組んだ ncc2 (cc15at で組んだ種に ncc2 自身を訳させたもの) が
-#      stone の OS (kernel32) の上で走り，libsf1 と試験の C を訳せること
+#      stone の OS (kernel33) の上で走り，libsf1 と試験の C を訳せること
 #   3. 組んだものが QEMU の上でホストの gcc と同じ出力を出すこと
 #      (tests/stage020/c と，C を壊していないことの確かめに tests/stage018/c)
 #   4. 扱わない形 (long double など) を止めること
@@ -63,6 +63,7 @@ for f in tests/stage020/c/*.c tests/stage018/c/*.c; do
     cp "$f" "$cc/root/"
 done
 cp tests/stage018/c/abi.s "$cc/root/abi_asm.s"
+cp tests/stage020/nas2/far.s "$cc/root/"
 # C++ の試験の前処理はホストの cpp にさせる (stone の npp1 は C のもの)
 xtests=""
 if [ -n "$hostcc" ]; then
@@ -89,6 +90,7 @@ bads="bad_ld bad_ldarg bad_mod bad_ptr bad_suffix"
     echo 'echo "rc libsf1 $?"'
     echo 'nas2 -o libsf1.o libsf1.s'
     echo 'nas2 -o abi_asm.o abi_asm.s'
+    echo 'nas2 -o far.o far.s'
     for b in $ctests; do
         extra=""
         [ "$b" = abi ] && extra=" abi_asm.o"
@@ -107,7 +109,7 @@ bads="bad_ld bad_ldarg bad_mod bad_ptr bad_suffix"
         echo "echo \"rc $b \$?\""
     done
 } > "$cc/root/go.sh"
-OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$cc/root" "$cc/out"
+OS18_KERNEL=kernel33.bin sh tools/os18.sh run "$cc/root" "$cc/out"
 grep -q '^rc libsf1 0$' "$cc/out.console"
 report $? "ncc2: 浮動小数点の実行時 libsf1.c を訳す"
 for b in $ctests; do
@@ -161,6 +163,22 @@ else
     echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
 fi
 
+section "nas2: 届かない条件分岐を，逆の条件と j の組にする"
+
+sh verify/nas2far.sh "$cc/out/far.o" > "$out/far.txt" 2>&1
+diff -u tests/stage020/nas2/far.expect "$out/far.txt" | head -10
+cmp -s tests/stage020/nas2/far.expect "$out/far.txt"
+report $? "far: 分岐の形と行き先が期待と一致する"
+
+section "libc30 の整数の補助関数 (gccrt.c)"
+
+if [ -n "$hostcc" ]; then
+    "${HOSTCC:-gcc}" -O1 -w -fno-builtin -o "$out/gccrt" tests/stage020/gccrt.c && "$out/gccrt"
+    report $? "gccrt: シフト・乗算・比較・桁を数える関数がホストの演算と一致する"
+else
+    echo "skip ホストの cc が無い (HOSTCC)。**この節は検査していない**"
+fi
+
 section "libc30: stone の OS の上で組み，その上で走らせる"
 
 lc="$out/lc"
@@ -205,7 +223,7 @@ ltests=""
         echo "cd .."
     done
 } > "$lc/root/go.sh"
-OS18_KERNEL=kernel32.bin sh tools/os18.sh run "$lc/root" "$lc/out"
+OS18_KERNEL=kernel33.bin sh tools/os18.sh run "$lc/root" "$lc/out"
 grep -q '^rc o/' "$lc/out.console" && ! grep '^rc o/' "$lc/out.console" | grep -qv ' 0$'
 report $? "libc30: 部品をすべて訳し，書庫にする"
 for b in $ltests; do
@@ -269,6 +287,64 @@ else
     echo "skip ホストの g++ が無い (HOSTCXX)。**この節は検査していない**"
 fi
 
+section "sh7 と sed5: autoconf の configure が使う形"
+
+if [ -n "$hostcc" ] && command -v "${DASH:-dash}" > /dev/null 2>&1; then
+    sh tools/sh7.sh host > "$out/sh7.log" 2>&1
+    report $? "host: sh7 と sed5 がホストの cc の警告なしで組める"
+    sh tools/sh7.sh want "$out/sh7" > /dev/null 2>&1
+    sh tools/sh7.sh check-host "$out/sh7" > "$out/sh7h.log" 2>&1
+    r=$?
+    grep -v '^ok' "$out/sh7h.log" | head -10
+    report $r "check: ホスト版の sh7 と sed5 が dash と GNU の道具と同じ出力を出す"
+    sh tools/sh7.sh stone "$out/sh7" tmp/build/sh7 tmp/build/sed5 tmp/build/awk2 > "$out/sh7s.log" 2>&1
+    r=$?
+    grep -v '^ok' "$out/sh7s.log" | head -10
+    report $r "stone: stone で組んだ sh7 と sed5 が stone の OS の上で同じ出力を出す"
+    if [ -f docs/external/gcc7/libiberty/configure ]; then
+        parts="libiberty libcpp libdecnumber libbacktrace zlib"
+        # GMP などの書庫が要る部品
+        [ -d tmp/g7/pre ] && [ -d docs/external/gmp ] && parts="$parts gmp mpfr mpc gcc top"
+        # shellcheck disable=SC2086
+        sh tools/sh7.sh configure "$out/sh7" $parts > "$out/sh7c.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/sh7c.log"
+        report $r "configure: GCC の部品 ($parts) の configure が dash と同じ見出しを作る"
+    else
+        echo "skip GCC のソースが無い (sh tools/fetch.sh gcc7)。**configure は検査していない**"
+    fi
+else
+    echo "skip ホストの cc か dash が無い。**この節は検査していない**"
+fi
+
+section "mk22: GCC の Makefile を読む make"
+
+if [ -n "$hostcc" ]; then
+    sh tools/mk22.sh check-host "$out/mk22" > "$out/mk22h.log" 2>&1
+    report $? "host: mk22 が C89 で警告なしに組め，mk21 の試験と，接尾辞規則・vpath・中間のファイルの試験が GNU make と同じ出力を出す"
+    sh tools/mk22.sh stone "$out/mk22s" tmp/build/mk22 tmp/build/sh7 > "$out/mk22s.log" 2>&1
+    report $? "stone: stone で組んだ mk22 と sh7 が stone の OS の上で同じ出力を出す"
+    if [ -f "$out/sh7/conf/mpc/dash/Makefile" ]; then
+        sh tools/mk22.sh parts "$out/sh7/conf" > "$out/mk22p.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/mk22p.log"
+        report $r "parts: GCC の部品と GMP・MPFR・MPC の Makefile を -n で読み，GNU make と同じ命令を出す"
+    else
+        echo "skip 設定した部品が無い (上の configure の節)。**部品の Makefile は検査していない**"
+    fi
+    if [ -f tmp/g7/obj/gcc/Makefile ]; then
+        rm -rf "$out/mk22g"
+        sh tools/mk22.sh gcc "$out/mk22g" > "$out/mk22g.log" 2>&1
+        r=$?
+        report $r "$(tail -1 "$out/mk22g.log")"
+        rm -rf "$out/mk22g"
+    else
+        echo "skip GCC 7.5.0 の基準が無い (sh tools/gcc7.sh build)。**gcc/ の Makefile は検査していない**"
+    fi
+else
+    echo "skip ホストの cc が無い。**この節は検査していない**"
+fi
+
 section "GCC 7.5.0 の libiberty と生成器 (docs/stage020-cxx.md 6 章)"
 
 if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
@@ -302,6 +378,73 @@ if [ -n "$hostcc" ] && [ -s tmp/g7/units.txt ]; then
         [ -e "$out/cc1$o.ok" ]
         report $? "cc1: stone の OS で走らせた cc1 $o の出力が，ホストの g++ で組んだものと一致する"
     done
+    sh tools/gen20.sh objs cc1plus > "$out/objs-cc1plus.txt" 2>&1
+    report $? "objs: cc1plus だけが使う C++ の単位 $(grep -c . "$out/objs-cc1plus.txt") 個を ncc2 で訳す"
+    sh tools/gen20.sh link-cc1plus > "$out/cc1plus.log" 2>&1
+    report $? "link: $(tail -1 "$out/cc1plus.log")"
+    printf '%s\n' -O0 -O2 | xargs -P 2 -I '{}' sh -c \
+        'sh tools/gen20.sh cc1plus "$1" > "$2/cc1plus$1.log" 2>&1 && : > "$2/cc1plus$1.ok"' sh '{}' "$out"
+    for o in -O0 -O2; do
+        sed 's/^/   /' "$out/cc1plus$o.log"
+        [ -e "$out/cc1plus$o.ok" ]
+        report $? "cc1plus: stone の OS で走らせた cc1plus $o の出力が，ホストの g++ で組んだものと一致する"
+    done
+    printf '%s\n' -O0 -O2 -O3 -Os | xargs -P 2 -I '{}' sh -c \
+        'sh tools/gen20.sh gcc-run "$1" > "$2/run$1.log" 2>&1 && : > "$2/run$1.ok"' sh '{}' "$out"
+    for o in -O0 -O2 -O3 -Os; do
+        sed 's/^/   /' "$out/run$o.log"
+        [ -e "$out/run$o.ok" ]
+        report $? "gcc: cc1 $o の出力を nas2 と nld2 で組み，stone の OS で走らせると，試験と ncc2 が正しく動く"
+    done
+    if [ "${STONE_GEN20_SELF:-}" = 1 ]; then
+        sh tools/gen20.sh self > "$out/self.log" 2>&1
+        r=$?
+        grep '^FAIL' "$out/self.log" | head -10
+        report $r "$(tail -1 "$out/self.log") (stone の OS の上の ncc2 と nas2 で訳した .o)"
+        sh tools/gen20.sh self-link > "$out/self-link.log" 2>&1
+        report $? "self-link: stone の OS の上で結合した cc1 が，host 版の道具のものと一致する"
+        sh tools/gen20.sh boot > "$out/boot.log" 2>&1
+        r=$?
+        tail -2 "$out/boot.log" | sed 's/^/   /'
+        report $r "boot: cc1 と cc1plus を GCC 7.5.0 自身で訳し，nas2 と nld2 で組む"
+        for p in cc1 cc1plus; do
+            sh tools/gen20.sh $p.gcc -O2 > "$out/$p.gcc.log" 2>&1
+            r=$?
+            sed 's/^/   /' "$out/$p.gcc.log"
+            report $r "boot: GCC で訳した $p を stone の OS で走らせた出力が，ホストの g++ で組んだものと一致する"
+        done
+        for u in vec cfg recog; do cp "tmp/gen20/obj/gcc_$u.i" "$out/$u.ii"; done
+        sh tools/gen20.sh cc1plus.gcc "-O2 -march=rv32ima -w -fno-exceptions -fno-rtti -fpermissive" \
+            "$out/vec.ii" "$out/cfg.ii" "$out/recog.ii" > "$out/units.gcc.log" 2>&1
+        report $? "boot: GCC の単位 vec・cfg・recog の .s も一致する"
+        for k in drv drvc; do
+            sh tools/gen20.sh objs $k > "$out/objs-$k.txt" 2>&1
+            report $? "objs: ドライバの単位 ($k) $(grep -c . "$out/objs-$k.txt") 個を ncc2 で訳す"
+        done
+        sh tools/gen20.sh link-driver > "$out/link-driver.log" 2>&1
+        report $? "link: xgcc・xg++・collect2 を結合する"
+        sh tools/gen20.sh driver > "$out/driver.log" 2>&1
+        r=$?
+        sed 's/^/   /' "$out/driver.log"
+        report $r "driver: xgcc と xg++ が stone の OS の上で，ソースから動く実行形式を作る"
+        sh tools/gen20.sh libgcc > "$out/libgcc.log" 2>&1
+        report $? "$(tail -1 "$out/libgcc.log")"
+        for k in installed libgcc-self autoconf gcc-conf; do
+            sh tools/gen20.sh $k > "$out/$k.log" 2>&1
+            r=$?
+            grep '^FAIL' "$out/$k.log" | head -10
+            report $r "$(tail -1 "$out/$k.log")"
+        done
+        sh tools/gen20.sh stage3 > "$out/stage3.log" 2>&1
+        r=$?
+        grep '^FAIL' "$out/stage3.log" | head -10
+        report $r "$(tail -1 "$out/stage3.log") (stone の OS の上の GCC が自分自身を訳した .o)"
+        sh tools/gen20.sh src > "$out/src.log" 2>&1
+        r=$?
+        report $r "$(tail -1 "$out/src.log") (stone の OS の上の cc1plus が，GCC のソースを前処理から訳した)"
+    else
+        echo "skip cc1 を stone の OS の上で組む節と GCC の自己訳 (数時間かかる。STONE_GEN20_SELF=1 で走る)"
+    fi
 else
     echo "skip GCC 7.5.0 の基準が無い (sh tools/fetch.sh gcc7，gmp，mpfr，mpc，sh tools/gcc7.sh build，sh tools/gcc7.sh units)。**この節は検査していない**"
 fi

@@ -22,11 +22,13 @@ GCC 7.5.0 を訳す C++ の処理系の設計を記録する。受ける C++ の
 | 部品 | 内容 |
 |---|---|
 | `ncc2` | C と C++ の処理系 (3〜4 章) |
-| `nas2` | `nas1` に，`.section` の COMDAT group の指定と `SHT_GROUP` の出力を足す |
-| `nld2` | `nld1` に，同じ名前の group を 1 つだけ残す処理を足す |
-| `nxx` | `g++` の命令行を受けるドライバ。`ncc` と同じ作りにする。GCC の `Makefile` を stone の上で回す段で作り，それまでは台本 (`tools/gen20.sh`) が段を順に呼ぶ |
+| `nas2` | `nas1` に，`.section` の COMDAT group の指定と `SHT_GROUP` の出力を足す。届かない条件分岐 (±4 KiB) は，GAS と同じく逆の条件の分岐と `j` の組に直す。GCC はこれをアセンブラに任せている |
+| `nld2` | `nld1` に，同じ名前の group を 1 つだけ残す処理を足す。`-L` と `-l` を受ける |
+| `kernel33` | `kernel32` の fd をすべて「開いたファイルの記述」の番号で持ち，`dup` (23) と `dup3` (24) を足す。`collect2` がリンカの出力をファイルで受けるために使う |
+| ドライバ | GCC の `xgcc`・`xg++`・`collect2` をそのまま使う (H10)。子の起動は，`fork` を使わない `pex-djgpp.c` (libiberty) にし，それが要る `spawnve` などを `libc30` の `process.h` に置く。それまでは台本 (`tools/gen20.sh`) が段を順に呼ぶ |
+| `sh7`・`sed5`・`awk2` | `sh6`・`sed4`・`awk1` に，autoconf の `configure` が使う形を足す。シェルは fd 3〜9 の付け替え，IFS による分割，`break`・`continue`，式として読む `test`，`grep` の選択肢，`ls`。`sed` は `t`・`T`・`h H g G x`・`a i c` と空の正規表現 |
 | `predef-ncc2.h` | ncc2 が前もって定義するマクロ。`ncc1` と同じく GCC 4.6.4 と名乗る。`__OPTIMIZE__` は定義しない |
-| `libc30` | libc29 を psABI で組める形にしたもの。可変長引数・`alloca`・`offsetof` は処理系の組込みを使い，起動と syscall の入口は `.s` で書く。C++ から使えるように原型に `const` を付け，見出しを `extern "C"` で包む。FILE は 4 KiB の緩衝を持ち，`exit` と `spawn` の前に出す。割付けは `app30.lds` |
+| `libc30` | libc29 を psABI で組める形にしたもの。可変長引数・`alloca`・`offsetof` は処理系の組込みを使い，起動と syscall の入口は `.s` で書く。C++ から使えるように原型に `const` を付け，見出しを `extern "C"` で包む。FILE は 4 KiB の緩衝を持ち，`exit` と `spawn` の前に出す。割付けは `app30.lds`。GCC が呼ぶ 64 bit のシフト・乗算・比較と，桁を数える関数 (libgcc の一部) を `gccrt.c` に置く |
 | `libsf1` | 浮動小数点の実行時 (`__adddf3`・`__muldf3`・`__fixdfsi` など。`float` と `double`)。ncc2 はその呼出しを出す。算法は `sf1.h` に 1 つだけ置き，ncc2 の定数の畳込みと共用する |
 | `cxxrt1` | C++ の実行時と header (stage017-gcc7.md 4 章)。実行時は符号化した名前を直に綴った C で書く。`std::sort` は安定な並べ替えにし，比べて等しい要素の順が処理系に依らないようにする |
 
@@ -141,6 +143,17 @@ G6 の後は，生成物を使って cc1 を組む。cc1 の C++ の単位は 43
 | H1 | cc1 の C++ の単位 433 を訳す | すべて `.o` になる。足した形は，小さな試験の出力を host の g++ と比べる |
 | H2 | C の単位と GMP・MPFR・MPC を訳し，cc1 を結合する | 結合できる |
 | H3 | cc1 を stone の OS で走らせる | 試験の C を訳した `.s` が，host の g++ で組んだ同じ cc1 の出力とバイト単位で一致する |
+| H4 | cc1 の単位を stone の OS の上の `ncc2`・`nas2` で訳し，`nar1`・`nld2` で結合する | `.o` 1,327 個と cc1 が，host 版の道具で作ったものとバイト単位で一致する |
+| H5 | cc1 の出力を `nas2`・`nld2` で組み，stone の OS で走らせる | `-O0`・`-O2`・`-O3`・`-Os` で訳した C の試験が期待と同じ出力を出し，GCC で訳した `ncc2` が元の `ncc2` と同じ `.s` を出す |
+| H6 | cc1plus (GCC の C++ コンパイラ本体) に固有の C++ の単位 39 を訳し，結合して stone の OS で走らせる | C++ の試験を訳した `.s` が，host の g++ で組んだ同じ cc1plus の出力と一致する (比べ方は H3 と同じ) |
+| H7 | cc1 と cc1plus を GCC 7.5.0 自身の `-O2` で訳し (host の cc1 と cc1plus)，`nas2`・`nld2` で組んで stone の OS で走らせる | 試験と，GCC の単位 3 つ (`vec`・`cfg`・`recog`) の `.s` が，host の g++ で組んだものと一致する |
+| H8 | H7 の cc1plus と cc1 を stone の OS の上で走らせて，自分自身の単位をすべて訳す | `.o` 1,388 個がすべて H7 のものとバイト単位で一致する |
+| H9 | H7 の cc1plus に，stone の OS の上で前処理もさせる。定義済みマクロは GCC 自身のものを使う | GCC の単位 6 つを元のソースから訳した `.s` が，host の cc1plus のものとバイト単位で一致する |
+| H10 | GCC のドライバ (`xgcc`・`xg++`・`collect2`) を stone の OS で走らせ，1 つの命令でソースから実行形式まで作る | C と C++ の試験が期待と同じ出力を出し，誤ったソースの診断と終了コードが host の `xgcc` と一致する |
+| H11 | `libgcc` を GCC のソースから作り，GCC を `/usr/local` に据え付けた形で走らせる | `gcc prog.c` と `g++ prog.cc` で作ったものが期待と同じ出力を出し，据え付けた `gcc` が stone の OS の上で作った `libgcc` の `.o` 123 個が，host の cc1 と `nas2` で作ったものとバイト単位で一致する |
+| H12 | GCC の部品 (libiberty) を，stone の OS の上の `configure` と `make` で組む | `configure` の結果が，host の dash と GNU の道具で走らせたものと一致する (`sh7`・`sed5` を host で走らせて比べる)。stone の OS の上で `configure` と `make` が終わる |
+| H13 | GCC の最上位・`gcc/`・`libcpp`・`libdecnumber`・`libbacktrace`・`zlib`・GMP・MPFR・MPC の `configure` を stone のシェルと道具で走らせる | 作られた見出し (`auto-host.h` など) が，host の dash と GNU の道具で走らせたものとバイト単位で一致する。`gcc/` は stone の OS の上でも走らせ，`auto-host.h` の定義が基準と一致する |
+| H14 | GCC の `Makefile` を読む make (`mk22`) を作る | `gcc/` の `all` を生成器の実行を含めて最後まで回した時の命令と作られた木が，GNU make 4.4.1 のものと一致する。ほかの部品と GMP・MPFR・MPC は `-n` の出力が一致する |
 
 cc1 の構成と比べ方は次のとおり決める。
 
@@ -148,9 +161,12 @@ cc1 の構成と比べ方は次のとおり決める。
 - 無名の `mmap` は使えないと configure に言う。`libc30` の `mmap` は `malloc` した領域を返し，ページ境界に揃わない。GCC は `malloc` でページの組を取る。
 - `.s` は，`.word` の値を 32 bit の符号なしに揃えてから比べる。GCC は浮動小数点の定数を host の `long` の配列で持ち，負になるかどうかが `long` の幅に依る。
 - K&R の形の関数は，既定の昇格で型の変わる仮引数が無いものだけを扱う。可変長の配列は 1 次元で，繰り返しの外にあるものだけを扱う。
+- H4 は単位を束に分けて OS を何度か起動し，`.o` が一致した束を飛ばして続きから始められるようにする。長くかかるので，正規の試験は `STONE_GEN20_SELF=1` を与えた時だけこの節を走らせる。H7 と H8 も同じ扱いにする。前処理は host の cpp が行う。
+- H7 の GMP・MPFR・MPC の単位は，`long double` を `double` に書き換えてから訳す。GCC 7 の RISC-V には `-mlong-double-64` が無い。
+- H11 の据付けは，階層を GCC の既定と同じにし，C の見出しに `libc30`，C++ の見出しと `libstdc++.a` に `cxxrt1`，`as`・`ld`・`ar` に `nas2`・`nld2`・`nar1` を置く。既定のリンカ台本は `specs` ファイルで渡す。C++ の例外の巻戻しは作らないので，後始末のある C++ は `-fno-exceptions` で訳す。
 
 ## 7. 未決事項
 
 1. **`ncc2` の速さと記憶域。** 生成器の単位は前処理した後で最大 1.2 MB，cc1 の単位は最大 3.8 MB ある。stone で組んだ `ncc2` が OS の上で要る時間と記憶域を，G1 と G5 で測る
 2. **`ncc1` の誤訳。** 上の `if (0)` の誤訳は `ncc1` (第 18 段) に残っている。`ncc1` で組んだ Linux 5.4 では `sched_rt_handler` が影響を受け，sysctl で書いた値を元へ戻す。凍結した第 18 段を直すか，Linux を `ncc2` で組み直すかを決める
-3. **stone の上での組立て。** 生成器と cc1 の単位を訳すのは，まだ host で動く `ncc2` である。stone で組んだ `ncc2`・`nas2`・`nld2` で cc1 を組むには，433 の C++ の単位と 892 の C の単位を OS の上で訳す時間と，cc1 の結合が要る記憶域を測る
+3. **`Makefile`。** GCC の `configure` と `Makefile` を stone の OS の上の `sh` と `make` で回す範囲を決める。生成器・cc1・cc1plus・ドライバ・`libgcc` のどれも，命令を 1 つずつ走らせれば組めることは H1〜H11 で確かめた
